@@ -400,6 +400,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "_canonical_binding"
+        },
+        {
+          "type": "SYMBOL",
           "name": "_normal_attribute"
         }
       ]
@@ -2084,6 +2088,229 @@
         ]
       }
     },
+    "_canonical_binding": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_canonical_property_binding"
+          },
+          "named": true,
+          "value": "property_binding"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_canonical_event_binding"
+          },
+          "named": true,
+          "value": "event_binding"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_canonical_two_way_binding"
+          },
+          "named": true,
+          "value": "two_way_binding"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_canonical_animation_binding"
+          },
+          "named": true,
+          "value": "animation_binding"
+        }
+      ]
+    },
+    "_canonical_property_binding": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PREC",
+            "value": 1,
+            "content": {
+              "type": "STRING",
+              "value": "bind-"
+            }
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "binding_name"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "class_binding"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_binding_assignment"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        }
+      ]
+    },
+    "_canonical_event_binding": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PREC",
+            "value": 1,
+            "content": {
+              "type": "STRING",
+              "value": "on-"
+            }
+          }
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_event_name"
+          },
+          "named": true,
+          "value": "binding_name"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_binding_assignment"
+        }
+      ]
+    },
+    "_canonical_two_way_binding": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "TOKEN",
+          "content": {
+            "type": "PREC",
+            "value": 1,
+            "content": {
+              "type": "STRING",
+              "value": "bindon-"
+            }
+          }
+        },
+        {
+          "type": "SYMBOL",
+          "name": "binding_name"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_binding_assignment"
+        }
+      ]
+    },
+    "_canonical_animation_binding": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "TOKEN",
+              "content": {
+                "type": "PREC",
+                "value": 1,
+                "content": {
+                  "type": "STRING",
+                  "value": "bind-@"
+                }
+              }
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "."
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
+            },
+            {
+              "type": "SYMBOL",
+              "name": "binding_name"
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "FIELD",
+                  "name": "trigger",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "_binding_assignment"
+                  }
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "TOKEN",
+              "content": {
+                "type": "PREC",
+                "value": 1,
+                "content": {
+                  "type": "STRING",
+                  "value": "on-@"
+                }
+              }
+            },
+            {
+              "type": "SYMBOL",
+              "name": "binding_name"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "_binding_assignment"
+            }
+          ]
+        }
+      ]
+    },
+    "_binding_name_dot": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PREC",
+        "value": 1,
+        "content": {
+          "type": "STRING",
+          "value": "."
+        }
+      }
+    },
     "structural_directive": {
       "type": "SEQ",
       "members": [
@@ -2702,7 +2929,12 @@
           }
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_binding_name_dot"
+          },
+          "named": false,
           "value": "."
         },
         {
@@ -2733,6 +2965,45 @@
         }
       ]
     },
+    "_event_name": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "FIELD",
+                  "name": "target",
+                  "content": {
+                    "type": "ALIAS",
+                    "content": {
+                      "type": "SYMBOL",
+                      "name": "binding_identifier"
+                    },
+                    "named": true,
+                    "value": "identifier"
+                  }
+                },
+                {
+                  "type": "STRING",
+                  "value": ":"
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_binding_primitive"
+        }
+      ]
+    },
     "class_binding": {
       "type": "SEQ",
       "members": [
@@ -2752,7 +3023,12 @@
               "type": "SEQ",
               "members": [
                 {
-                  "type": "STRING",
+                  "type": "ALIAS",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "_binding_name_dot"
+                  },
+                  "named": false,
                   "value": "."
                 },
                 {

@@ -112,6 +112,14 @@
   ] @punctuation.bracket)
 
 [
+  "bind-"
+  "bindon-"
+  "on-"
+  "bind-@"
+  "on-@"
+] @punctuation.special
+
+[
   "{{"
   "}}"
 ] @punctuation.special
