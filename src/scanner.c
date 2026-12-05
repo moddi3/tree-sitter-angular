@@ -17,10 +17,23 @@ enum TokenType {
   INTERPOLATION_END,
   CONTROL_FLOW_START,
   EMPTY_QUOTED_STRING,
+  INTERPOLATION_COMMENT,
+  INTERPOLATION_TEXT,
 };
+
+// Text that Angular's lexer still reads as part of the last interpolation.
+typedef enum {
+  NO_INTERPOLATION_TEXT,
+  // The interpolation comment made the lexer consume the first '}' of the "}}" that ends the
+  // expression, so the interpolation goes on as text after that "}}".
+  TEXT_AFTER_COMMENT_BRACE,
+  // The interpolation has no end, so the text goes on after its "{{".
+  TEXT_AFTER_UNCLOSED_START,
+} InterpolationText;
 
 typedef struct {
   Array(Tag) tags;
+  InterpolationText interpolation_text;
 } Scanner;
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
@@ -34,7 +47,8 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
       scanner->tags.size > UINT16_MAX ? UINT16_MAX : scanner->tags.size;
   uint16_t serialized_tag_count = 0;
 
-  unsigned size = sizeof(tag_count);
+  buffer[0] = (char)scanner->interpolation_text;
+  unsigned size = 1 + sizeof(serialized_tag_count);
   memcpy(&buffer[size], &tag_count, sizeof(tag_count));
   size += sizeof(tag_count);
 
@@ -66,7 +80,7 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
     }
   }
 
-  memcpy(&buffer[0], &serialized_tag_count, sizeof(serialized_tag_count));
+  memcpy(&buffer[1], &serialized_tag_count, sizeof(serialized_tag_count));
   return size;
 }
 
@@ -76,9 +90,11 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
   }
 
   array_clear(&scanner->tags);
+  scanner->interpolation_text = NO_INTERPOLATION_TEXT;
 
   if (length > 0) {
-    unsigned size = 0;
+    scanner->interpolation_text = (InterpolationText)buffer[0];
+    unsigned size = 1;
     uint16_t tag_count = 0;
     uint16_t serialized_tag_count = 0;
 
@@ -309,20 +325,244 @@ static bool scan_self_closing_tag_delimiter(Scanner *scanner, TSLexer *lexer) {
   return false;
 }
 
+// How Angular's template lexer reads an interpolation (_consumeInterpolation in
+// packages/compiler/src/ml_parser/lexer.ts). Each step starts by checking for a tag start or "}}",
+// which end the interpolation, and for "//". It then consumes one character, and one more after a
+// backslash. After "//" that character is consumed without the checks, so "//}}" does not end the
+// interpolation. Inside quotes, only the check for a tag start remains, and after "//" no quote
+// opens.
+enum InterpolationStep { CHECKED, SECOND_SLASH, AFTER_COMMENT, AFTER_BACKSLASH };
+
+static bool is_tag_start(int32_t c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '/' || c == '!' || c == '?';
+}
+
+static bool is_quote(int32_t c) { return c == '"' || c == '\'' || c == '`'; }
+
+static enum InterpolationStep next_step(enum InterpolationStep step, int32_t c) {
+  return step != AFTER_BACKSLASH && c == '\\' ? AFTER_BACKSLASH : CHECKED;
+}
+
+typedef struct {
+  enum InterpolationStep step;
+  int32_t quote;
+  bool comment;
+} InterpolationLexer;
+
+// Reads one character, given the character after it, and says whether the lexer ends the
+// interpolation at a tag start there. The lexer also ends it at a "}}" it checks, but the
+// expression parser always finds an end at or before that "}}" (expression_ends_at).
+static bool tag_starts_at(InterpolationLexer *state, int32_t c, int32_t next) {
+  enum InterpolationStep step = state->step;
+  if (step == CHECKED && c == '<' && is_tag_start(next)) {
+    return true;
+  }
+  if (step == CHECKED && !state->quote && c == '/' && next == '/') {
+    state->comment = true;
+    state->step = SECOND_SLASH;
+    return false;
+  }
+  if (step == SECOND_SLASH) {
+    state->step = AFTER_COMMENT;
+    return false;
+  }
+  if (step != AFTER_BACKSLASH && c == state->quote) {
+    state->quote = 0;
+  } else if (step != AFTER_BACKSLASH && !state->comment && !state->quote && is_quote(c)) {
+    state->quote = c;
+  }
+  state->step = next_step(step, c);
+  return false;
+}
+
+// How Angular's expression parser finds the end of an interpolation (splitInterpolation,
+// _getInterpolationEndIndex and _forEachUnquotedChar in
+// packages/compiler/src/expression_parser/parser.ts). It ends at the first "}}" outside quotes, or
+// after a "//" outside quotes, at the next "}}". A quote after an odd number of backslashes neither
+// opens nor closes a string.
+typedef struct {
+  int32_t quote;
+  unsigned backslashes;
+  bool comment;
+} ExpressionEnd;
+
+// Reads one character, given the character after it, and says whether the expression ends there.
+static bool expression_ends_at(ExpressionEnd *end, int32_t c, int32_t next) {
+  if (end->comment) {
+    return c == '}' && next == '}';
+  }
+  bool toggles_quote =
+      is_quote(c) && (!end->quote || end->quote == c) && end->backslashes % 2 == 0;
+  end->backslashes = c == '\\' ? end->backslashes + 1 : 0;
+  if (toggles_quote) {
+    end->quote = end->quote ? 0 : c;
+    return false;
+  }
+  if (end->quote) {
+    return false;
+  }
+  end->comment = c == '/' && next == '/';
+  return c == '}' && next == '}';
+}
+
+// Whether the "{{" just read starts an interpolation in text. The expression parser looks for the
+// end of the expression up to where the lexer ends the interpolation. Without an end, the "{{" stays
+// text.
+static bool interpolation_closes_in_text(TSLexer *lexer) {
+  ExpressionEnd end = {0};
+  InterpolationLexer state = {CHECKED, 0, false};
+  while (!lexer->eof(lexer)) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (expression_ends_at(&end, c, lexer->lookahead)) {
+      return true;
+    }
+    if (tag_starts_at(&state, c, lexer->lookahead)) {
+      return false;
+    }
+  }
+  return false;
+}
+
+// The rest of an interpolation without an end, after its "{{". Angular reads it as text up to the
+// tag start or the end of input where the lexer ends the interpolation. The text so far ends at the
+// last character that is not whitespace.
+static bool scan_unclosed_interpolation(TSLexer *lexer) {
+  lexer->result_symbol = INTERPOLATION_TEXT;
+  InterpolationLexer state = {CHECKED, 0, false};
+  while (!lexer->eof(lexer)) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (tag_starts_at(&state, c, lexer->lookahead)) {
+      return true;
+    }
+    if (!iswspace(c)) {
+      lexer->mark_end(lexer);
+    }
+  }
+  return true;
+}
+
+// A comment in an interpolation, starting at "//". Angular's expression parser ends the
+// expression at the first "}}" after "//", so the comment ends there too.
+static bool scan_interpolation_comment(Scanner *scanner, TSLexer *lexer) {
+  advance(lexer);
+  if (lexer->lookahead != '/') {
+    return false;
+  }
+  advance(lexer);
+
+  enum InterpolationStep step = AFTER_COMMENT;
+  while (!lexer->eof(lexer)) {
+    int32_t c = lexer->lookahead;
+    if (c == '}') {
+      lexer->mark_end(lexer);
+    }
+    advance(lexer);
+
+    if (c == '}' && lexer->lookahead == '}') {
+      if (step != CHECKED) {
+        scanner->interpolation_text = TEXT_AFTER_COMMENT_BRACE;
+      }
+      lexer->result_symbol = INTERPOLATION_COMMENT;
+      return true;
+    }
+    if (step == CHECKED && c == '/' && lexer->lookahead == '/') {
+      advance(lexer);
+      step = AFTER_COMMENT;
+    } else {
+      step = next_step(step, c);
+    }
+  }
+  return false;
+}
+
+// The text after "}}" that Angular's lexer still reads as part of the interpolation, when a
+// comment consumed the first '}' of that "}}". It runs to the next "}}" that the lexer checks, a tag
+// start or the end of input, and stops before a "{{", where the expression parser starts the next
+// interpolation. The text so far ends at the last character the lexer has checked.
+static bool scan_interpolation_text(TSLexer *lexer) {
+  lexer->result_symbol = INTERPOLATION_TEXT;
+  enum InterpolationStep step = CHECKED;
+  while (!lexer->eof(lexer)) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+
+    if (c == '{' && lexer->lookahead == '{') {
+      return true;
+    }
+    if (step == CHECKED) {
+      if (c == '<' && is_tag_start(lexer->lookahead)) {
+        return true;
+      }
+      if (c == '}' && lexer->lookahead == '}') {
+        advance(lexer);
+        lexer->mark_end(lexer);
+        return true;
+      }
+      if (c == '/' && lexer->lookahead == '/') {
+        advance(lexer);
+        lexer->mark_end(lexer);
+        step = AFTER_COMMENT;
+        continue;
+      }
+    }
+    if (!iswspace(c)) {
+      lexer->mark_end(lexer);
+    }
+    step = next_step(step, c);
+  }
+  return true;
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
+  InterpolationText pending_text = scanner->interpolation_text;
+  scanner->interpolation_text = NO_INTERPOLATION_TEXT;
+
   if (valid_symbols[RAW_TEXT] && !valid_symbols[START_TAG_NAME] &&
       !valid_symbols[END_TAG_NAME]) {
     return scan_raw_text(scanner, lexer);
+  }
+
+  bool interpolation_text =
+      pending_text == TEXT_AFTER_COMMENT_BRACE && valid_symbols[INTERPOLATION_TEXT];
+  if (interpolation_text && lexer->lookahead == '}') {
+    // Angular's lexer checks the second '}' of the "}}" before this text with the next character.
+    advance(lexer);
+    lexer->mark_end(lexer);
+    lexer->result_symbol = INTERPOLATION_TEXT;
+    return true;
   }
 
   while (iswspace(lexer->lookahead)) {
     skip(lexer);
   }
 
+  // A '<' or '{' can start a tag or an interpolation, so the cases below look past it first.
+  bool unclosed_text =
+      pending_text == TEXT_AFTER_UNCLOSED_START && valid_symbols[INTERPOLATION_TEXT];
+  if (unclosed_text && !lexer->eof(lexer) && lexer->lookahead != '<') {
+    return scan_unclosed_interpolation(lexer);
+  }
+  if (interpolation_text && !lexer->eof(lexer) && lexer->lookahead != '<' &&
+      lexer->lookahead != '{') {
+    return scan_interpolation_text(lexer);
+  }
+
   switch (lexer->lookahead) {
   case '<':
     lexer->mark_end(lexer);
     advance(lexer);
+
+    if (interpolation_text && !is_tag_start(lexer->lookahead)) {
+      lexer->mark_end(lexer);
+      return scan_interpolation_text(lexer);
+    }
+
+    if (unclosed_text && !is_tag_start(lexer->lookahead)) {
+      lexer->mark_end(lexer);
+      return scan_unclosed_interpolation(lexer);
+    }
 
     if (lexer->lookahead == '!') {
       advance(lexer);
@@ -341,6 +581,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     break;
 
   case '/':
+    if (valid_symbols[INTERPOLATION_COMMENT] && !valid_symbols[INTERPOLATION_START]) {
+      return scan_interpolation_comment(scanner, lexer);
+    }
     if (valid_symbols[SELF_CLOSING_TAG_DELIMITER]) {
       return scan_self_closing_tag_delimiter(scanner, lexer);
     }
@@ -354,11 +597,22 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       if (lexer->lookahead == '{') {
         advance(lexer);
         lexer->mark_end(lexer);
+        if (!interpolation_closes_in_text(lexer)) {
+          scanner->interpolation_text = TEXT_AFTER_UNCLOSED_START;
+          lexer->result_symbol = INTERPOLATION_TEXT;
+          return valid_symbols[INTERPOLATION_TEXT];
+        }
         Tag tag = (Tag){INTERPOLATION, {0}};
         array_push(&scanner->tags, tag);
         lexer->result_symbol = INTERPOLATION_START;
         return true;
       }
+    } else if (interpolation_text) {
+      advance(lexer);
+    }
+    if (interpolation_text) {
+      lexer->mark_end(lexer);
+      return scan_interpolation_text(lexer);
     }
     break;
 
@@ -374,6 +628,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
         lexer->mark_end(lexer);
         // VEC_POP(scanner->tags);
         pop_tag(scanner);
+        scanner->interpolation_text = pending_text;
         lexer->result_symbol = INTERPOLATION_END;
         return true;
       }

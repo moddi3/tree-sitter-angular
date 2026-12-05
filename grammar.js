@@ -43,6 +43,8 @@ module.exports = grammar(HTML, {
       $._interpolation_end,
       $._control_flow_start,
       $._empty_quoted_string,
+      $._interpolation_comment,
+      $._interpolation_text,
     ]),
 
   rules: {
@@ -51,6 +53,7 @@ module.exports = grammar(HTML, {
       choice(
         prec(1, $.icu_expression),
         prec(1, $.interpolation),
+        alias($._interpolation_text, $.text),
         prec(1, $._any_statement),
         original,
       ),
@@ -319,7 +322,6 @@ module.exports = grammar(HTML, {
         alias($._interpolation_end, '}}'),
       ),
 
-    _interpolation_comment: (_) => token(seq('//', /([^}]|\}[^}])*/)),
     _binding_comment: (_) => token(seq('//', /[^"]*/)),
 
     // ---------- Property Binding ---------

@@ -60,6 +60,15 @@
           }
         },
         {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_interpolation_text"
+          },
+          "named": true,
+          "value": "text"
+        },
+        {
           "type": "PREC",
           "value": 1,
           "content": {
@@ -1826,22 +1835,6 @@
           "value": "}}"
         }
       ]
-    },
-    "_interpolation_comment": {
-      "type": "TOKEN",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "//"
-          },
-          {
-            "type": "PATTERN",
-            "value": "([^}]|\\}[^}])*"
-          }
-        ]
-      }
     },
     "_binding_comment": {
       "type": "TOKEN",
@@ -4406,6 +4399,14 @@
     {
       "type": "SYMBOL",
       "name": "_empty_quoted_string"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_interpolation_comment"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_interpolation_text"
     }
   ],
   "inline": [],
