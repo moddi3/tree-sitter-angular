@@ -9,6 +9,19 @@
 
 const HTML = require('tree-sitter-html/grammar');
 
+// Angular decodes character references in an attribute value and in an interpolation before it
+// parses the expression, so `&`, `<` and `>` in an operator can be raw or a named, decimal or hex
+// reference (_consumeEntity and decodeEntity in Angular's ml_parser).
+const SPELLINGS = {
+  '&': '&|&(amp|AMP);|&#0*38;|&#[xX]0*26;',
+  '<': '<|&(lt|LT);|&#0*60;|&#[xX]0*3[cC];',
+  '>': '>|&(gt|GT);|&#0*62;|&#[xX]0*3[eE];',
+};
+
+// One token for an operator in any mix of those spellings.
+const anySpelling = (operator) =>
+  token(new RegExp([...operator].map((c) => (SPELLINGS[c] ? `(${SPELLINGS[c]})` : c)).join('')));
+
 const PREC = {
   ARROW: 0,
   CALL: 1,
@@ -40,9 +53,12 @@ module.exports = grammar(HTML, {
         original,
       ),
 
+    // Angular makes an entity only when `;` ends it (_consumeEntity), so `&amp` without one is text.
+    entity: (_) => /&(#[xX][0-9a-fA-F]+|#[0-9][0-9a-fA-F]*|[A-Za-z][A-Za-z0-9]*);/,
+
     // ---------- Overrides ----------
     attribute_name: (_) => /[^<>\*.\[\]\(\)"'=\s]+/,
-    text: (_) => /[^<>@{}&\s]([^<>@{}&]*[^<>@{}&\s])?/,
+    text: (_) => /[^<>@{}&\s]([^<>@{}&]*[^<>@{}&\s])?|&/,
 
     // ----------- Statement block --------
     statement_block: ($) => prec.right(seq('{', repeat($._node), '}')),
@@ -289,7 +305,7 @@ module.exports = grammar(HTML, {
             $.identifier,
             $.arrow_function_parameters,
           )),
-          '=>',
+          alias(anySpelling('=>'), '=>'),
           field('body', $._any_expression),
         ),
       ),
@@ -563,7 +579,7 @@ module.exports = grammar(HTML, {
         PREC.CALL,
         seq(
           field('left', choice($._primitive, $.unary_expression, $.binary_expression)),
-          alias(choice('||', '&&'), $.conditional_operator),
+          alias(choice('||', anySpelling('&&')), $.conditional_operator),
           field(
             'right',
             choice(
@@ -729,13 +745,13 @@ module.exports = grammar(HTML, {
         '===',
         '!=',
         '!==',
-        '&&',
+        alias(anySpelling('&&'), '&&'),
         '||',
-        '<',
-        '<=',
-        '>',
+        alias(anySpelling('<'), '<'),
+        alias(anySpelling('<='), '<='),
+        alias(anySpelling('>'), '>'),
         'in',
-        '>=',
+        alias(anySpelling('>='), '>='),
         '+=',
         '-=',
         '*=',
@@ -748,7 +764,7 @@ module.exports = grammar(HTML, {
         '&=',
         '^=',
         '|=',
-        '&&=',
+        alias(anySpelling('&&='), '&&='),
         '||=',
         '??=',
       ),

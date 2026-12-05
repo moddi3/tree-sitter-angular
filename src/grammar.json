@@ -414,7 +414,7 @@
     },
     "entity": {
       "type": "PATTERN",
-      "value": "&(#([xX][0-9a-fA-F]{1,6}|[0-9]{1,5})|[A-Za-z]{1,30});?"
+      "value": "&(#[xX][0-9a-fA-F]+|#[0-9][0-9a-fA-F]*|[A-Za-z][A-Za-z0-9]*);"
     },
     "quoted_attribute_value": {
       "type": "CHOICE",
@@ -483,7 +483,7 @@
     },
     "text": {
       "type": "PATTERN",
-      "value": "[^<>@{}&\\s]([^<>@{}&]*[^<>@{}&\\s])?"
+      "value": "[^<>@{}&\\s]([^<>@{}&]*[^<>@{}&\\s])?|&"
     },
     "statement_block": {
       "type": "PREC_RIGHT",
@@ -1698,7 +1698,15 @@
             }
           },
           {
-            "type": "STRING",
+            "type": "ALIAS",
+            "content": {
+              "type": "TOKEN",
+              "content": {
+                "type": "PATTERN",
+                "value": "=(>|&(gt|GT);|&#0*62;|&#[xX]0*3[eE];)"
+              }
+            },
+            "named": false,
             "value": "=>"
           },
           {
@@ -3142,8 +3150,11 @@
                   "value": "||"
                 },
                 {
-                  "type": "STRING",
-                  "value": "&&"
+                  "type": "TOKEN",
+                  "content": {
+                    "type": "PATTERN",
+                    "value": "(&|&(amp|AMP);|&#0*38;|&#[xX]0*26;)(&|&(amp|AMP);|&#0*38;|&#[xX]0*26;)"
+                  }
                 }
               ]
             },
@@ -3934,7 +3945,15 @@
           "value": "!=="
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "TOKEN",
+            "content": {
+              "type": "PATTERN",
+              "value": "(&|&(amp|AMP);|&#0*38;|&#[xX]0*26;)(&|&(amp|AMP);|&#0*38;|&#[xX]0*26;)"
+            }
+          },
+          "named": false,
           "value": "&&"
         },
         {
@@ -3942,15 +3961,39 @@
           "value": "||"
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "TOKEN",
+            "content": {
+              "type": "PATTERN",
+              "value": "(<|&(lt|LT);|&#0*60;|&#[xX]0*3[cC];)"
+            }
+          },
+          "named": false,
           "value": "<"
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "TOKEN",
+            "content": {
+              "type": "PATTERN",
+              "value": "(<|&(lt|LT);|&#0*60;|&#[xX]0*3[cC];)="
+            }
+          },
+          "named": false,
           "value": "<="
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "TOKEN",
+            "content": {
+              "type": "PATTERN",
+              "value": "(>|&(gt|GT);|&#0*62;|&#[xX]0*3[eE];)"
+            }
+          },
+          "named": false,
           "value": ">"
         },
         {
@@ -3958,7 +4001,15 @@
           "value": "in"
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "TOKEN",
+            "content": {
+              "type": "PATTERN",
+              "value": "(>|&(gt|GT);|&#0*62;|&#[xX]0*3[eE];)="
+            }
+          },
+          "named": false,
           "value": ">="
         },
         {
@@ -4010,7 +4061,15 @@
           "value": "|="
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "TOKEN",
+            "content": {
+              "type": "PATTERN",
+              "value": "(&|&(amp|AMP);|&#0*38;|&#[xX]0*26;)(&|&(amp|AMP);|&#0*38;|&#[xX]0*26;)="
+            }
+          },
+          "named": false,
           "value": "&&="
         },
         {

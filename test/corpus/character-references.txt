@@ -1,0 +1,93 @@
+=================================
+Character references in operators
+=================================
+
+<p [hidden]="a &#38;&#x26; b" [x]="a &#60;= b &AMP;&amp; c &#X3E; d" [y]="items.map(x =&gt; x)"></p>
+{{ f(x =&#62; x) }} {{ a &amp;& b }} {{ c &#x3c; d }}
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (conditional_expression
+            left: (identifier)
+            (conditional_operator)
+            right: (identifier))))
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (conditional_expression
+            left: (binary_expression
+              left: (expression
+                (identifier))
+              right: (expression
+                (identifier)))
+            (conditional_operator)
+            right: (binary_expression
+              left: (expression
+                (identifier))
+              right: (expression
+                (identifier))))))
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (member_expression
+              object: (identifier)
+              call: (call_expression
+                function: (identifier)
+                arguments: (arguments
+                  (arrow_function
+                    parameters: (identifier)
+                    body: (expression
+                      (identifier))))))))))
+    (end_tag
+      (tag_name)))
+  (interpolation
+    (expression
+      (call_expression
+        function: (identifier)
+        arguments: (arguments
+          (arrow_function
+            parameters: (identifier)
+            body: (expression
+              (identifier)))))))
+  (interpolation
+    (conditional_expression
+      left: (identifier)
+      (conditional_operator)
+      right: (identifier)))
+  (interpolation
+    (binary_expression
+      left: (expression
+        (identifier))
+      right: (expression
+        (identifier)))))
+
+=========================================
+A character reference ends at a semicolon
+=========================================
+
+<p>&amp &#38; &frac12; &CounterClockwiseContourIntegral;</p>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (text)
+    (entity)
+    (entity)
+    (entity)
+    (end_tag
+      (tag_name))))
