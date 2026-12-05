@@ -17,6 +17,8 @@ enum TokenType {
   INTERPOLATION_END,
   CONTROL_FLOW_START,
   EMPTY_QUOTED_STRING,
+  UNQUOTED_VALUE_START,
+  UNQUOTED_VALUE_END,
 };
 
 typedef struct {
@@ -309,14 +311,31 @@ static bool scan_self_closing_tag_delimiter(Scanner *scanner, TSLexer *lexer) {
   return false;
 }
 
+static bool is_unquoted_value_end(int32_t c) {
+  return iswspace(c) || c == '>' || c == '<' || c == '/' || c == '\'' || c == '"' ||
+         c == '=' || c == '\0';
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   if (valid_symbols[RAW_TEXT] && !valid_symbols[START_TAG_NAME] &&
       !valid_symbols[END_TAG_NAME]) {
     return scan_raw_text(scanner, lexer);
   }
 
+  if (valid_symbols[UNQUOTED_VALUE_END] && !valid_symbols[RAW_TEXT] &&
+      is_unquoted_value_end(lexer->lookahead)) {
+    lexer->result_symbol = UNQUOTED_VALUE_END;
+    return true;
+  }
+
   while (iswspace(lexer->lookahead)) {
     skip(lexer);
+  }
+
+  if (valid_symbols[UNQUOTED_VALUE_START] && !valid_symbols[RAW_TEXT] &&
+      !is_unquoted_value_end(lexer->lookahead)) {
+    lexer->result_symbol = UNQUOTED_VALUE_START;
+    return true;
   }
 
   switch (lexer->lookahead) {
@@ -391,10 +410,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     break;
 
   case '"':
+  case '\'':
     if (valid_symbols[EMPTY_QUOTED_STRING]) {
+      int32_t quote = lexer->lookahead;
       lexer->mark_end(lexer);
       advance(lexer);
-      if (lexer->lookahead == '"') {
+      if (lexer->lookahead == quote) {
         advance(lexer);
         lexer->mark_end(lexer);
         lexer->result_symbol = EMPTY_QUOTED_STRING;

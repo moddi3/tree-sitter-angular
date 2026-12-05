@@ -1,0 +1,267 @@
+================================================================================
+Property binding in single quotes
+================================================================================
+
+<p [title]='a'></p>
+
+--------------------------------------------------------------------------------
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (identifier)))))
+    (end_tag
+      (tag_name))))
+
+================================================================================
+Double-quoted string in a single-quoted binding
+================================================================================
+
+<p [title]='"Hello " + name'></p>
+
+--------------------------------------------------------------------------------
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (binary_expression
+            (expression
+              (string))
+            (expression
+              (identifier))))))
+    (end_tag
+      (tag_name))))
+
+================================================================================
+Event and two-way bindings in single quotes
+================================================================================
+
+<button (click)='save(); close()'>ok</button>
+<input [(ngModel)]='name' />
+
+--------------------------------------------------------------------------------
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (event_binding
+          (binding_name
+            (identifier))
+          (expression
+            (call_expression
+              (identifier)))
+          (expression
+            (call_expression
+              (identifier))))))
+    (text)
+    (end_tag
+      (tag_name)))
+  (element
+    (self_closing_tag
+      (tag_name)
+      (attribute
+        (two_way_binding
+          (binding_name
+            (identifier))
+          (expression
+            (identifier)))))))
+
+================================================================================
+Comment in a single-quoted binding
+================================================================================
+
+<p [title]='a // note'></p>
+
+--------------------------------------------------------------------------------
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (identifier))
+          (comment))))
+    (end_tag
+      (tag_name))))
+
+================================================================================
+Empty single-quoted binding before another attribute
+================================================================================
+
+<p [title]='' class="x"></p>
+<p [title]=''>a</p>
+
+--------------------------------------------------------------------------------
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))))
+      (attribute
+        (attribute_name)
+        (quoted_attribute_value
+          (attribute_value))))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier)))))
+    (text)
+    (end_tag
+      (tag_name))))
+
+========================================
+Strings quoted with character references
+========================================
+
+<b [x]="f(&quot;a&quot;)" [y]='g(&#39;b&#39;, &apos;c&apos;)'></b>
+{{ f(&quot;d&quot;) }}
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (call_expression
+              function: (identifier)
+              arguments: (arguments
+                (expression
+                  (string)))))))
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (call_expression
+              function: (identifier)
+              arguments: (arguments
+                (expression
+                  (string))
+                (expression
+                  (string))))))))
+    (end_tag
+      (tag_name)))
+  (interpolation
+    (expression
+      (call_expression
+        function: (identifier)
+        arguments: (arguments
+          (expression
+            (string)))))))
+
+=======================
+Unquoted binding values
+=======================
+
+<b [x]=a.b (click)=toggle() [y]= c></b>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (member_expression
+              object: (identifier)
+              property: (identifier)))))
+      (attribute
+        (event_binding
+          (binding_name
+            (identifier))
+          (expression
+            (call_expression
+              function: (identifier)))))
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (identifier)))))
+    (end_tag
+      (tag_name))))
+
+================================
+Property binding without a value
+================================
+
+<b [x] class="c"></b>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))))
+      (attribute
+        (attribute_name)
+        (quoted_attribute_value
+          (attribute_value))))
+    (end_tag
+      (tag_name))))
+
+===================================
+Unquoted structural directive value
+===================================
+
+<p *ngIf=cond [x]=y></p>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_expression
+            (expression
+              (identifier)))))
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (identifier)))))
+    (end_tag
+      (tag_name))))
