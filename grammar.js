@@ -60,6 +60,9 @@ module.exports = grammar(HTML, {
       $._interpolation_text,
       $._unquoted_value_start,
       $._unquoted_value_end,
+      $._double_quoted_value_text,
+      $._single_quoted_value_text,
+      $._unquoted_value_text,
     ]),
 
   rules: {
@@ -674,7 +677,29 @@ module.exports = grammar(HTML, {
     _normal_attribute: ($) =>
       seq(
         $.attribute_name,
-        optional(seq('=', choice($.attribute_value, $.quoted_attribute_value))),
+        optional(seq('=', choice($._unquoted_attribute_value, $.quoted_attribute_value))),
+      ),
+
+    // A plain attribute value with interpolations in it, which Angular turns into a property
+    // binding (_consumeAttributeValue in its lexer, then parsePropertyInterpolation).
+    quoted_attribute_value: ($) =>
+      choice(
+        seq(
+          "'",
+          repeat(choice(alias($._single_quoted_value_text, $.attribute_value), $.interpolation)),
+          "'",
+        ),
+        seq(
+          '"',
+          repeat(choice(alias($._double_quoted_value_text, $.attribute_value), $.interpolation)),
+          '"',
+        ),
+      ),
+
+    _unquoted_attribute_value: ($) =>
+      seq(
+        repeat1(choice(alias($._unquoted_value_text, $.attribute_value), $.interpolation)),
+        $._unquoted_value_end,
       ),
 
     // ---------- Expressions -----------
