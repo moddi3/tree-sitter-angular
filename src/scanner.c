@@ -17,6 +17,10 @@ enum TokenType {
   INTERPOLATION_END,
   CONTROL_FLOW_START,
   EMPTY_QUOTED_STRING,
+  DOUBLE_QUOTED_VALUE_TEXT,
+  SINGLE_QUOTED_VALUE_TEXT,
+  UNQUOTED_VALUE_TEXT,
+  UNQUOTED_VALUE_END,
 };
 
 typedef struct {
@@ -309,14 +313,126 @@ static bool scan_self_closing_tag_delimiter(Scanner *scanner, TSLexer *lexer) {
   return false;
 }
 
+static bool is_quote(int32_t c) { return c == '"' || c == '\'' || c == '`'; }
+
+// How Angular's expression parser finds the end of an interpolation (splitInterpolation,
+// _getInterpolationEndIndex and _forEachUnquotedChar in
+// packages/compiler/src/expression_parser/parser.ts). It ends at the first "}}" outside quotes, or
+// after a "//" outside quotes, at the next "}}". A quote after an odd number of backslashes neither
+// opens nor closes a string.
+typedef struct {
+  int32_t quote;
+  unsigned backslashes;
+  bool comment;
+} ExpressionEnd;
+
+// Reads one character, given the character after it, and says whether the expression ends there.
+static bool expression_ends_at(ExpressionEnd *end, int32_t c, int32_t next) {
+  if (end->comment) {
+    return c == '}' && next == '}';
+  }
+  bool toggles_quote =
+      is_quote(c) && (!end->quote || end->quote == c) && end->backslashes % 2 == 0;
+  end->backslashes = c == '\\' ? end->backslashes + 1 : 0;
+  if (toggles_quote) {
+    end->quote = end->quote ? 0 : c;
+    return false;
+  }
+  if (end->quote) {
+    return false;
+  }
+  end->comment = c == '/' && next == '/';
+  return c == '}' && next == '}';
+}
+
+static bool is_unquoted_value_end(int32_t c) {
+  return iswspace(c) || c == '>' || c == '<' || c == '/' || c == '\'' || c == '"' ||
+         c == '=' || c == '\0';
+}
+
+// Whether the lexer is at the end of an attribute value: its closing quote, or for a value without
+// quotes, a character that ends a name (isNameEnd in packages/compiler/src/ml_parser/lexer.ts).
+static bool at_value_end(TSLexer *lexer, int32_t quote) {
+  return lexer->eof(lexer) ||
+         (quote ? lexer->lookahead == quote : is_unquoted_value_end(lexer->lookahead));
+}
+
+// Whether the "{{" just read starts an interpolation in an attribute value. Angular's expression
+// parser looks for the end of the expression in the rest of the value.
+static bool interpolation_closes_in_value(TSLexer *lexer, int32_t quote) {
+  ExpressionEnd end = {0};
+  while (!at_value_end(lexer, quote)) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (expression_ends_at(&end, c, lexer->lookahead)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A part of an attribute value. Angular's lexer reads the value up to its end with interpolations in
+// it (_consumeAttributeValue and _consumeWithInterpolation in
+// packages/compiler/src/ml_parser/lexer.ts). Text ends before a "{{" that starts an interpolation.
+// After a "{{" without an end, the rest of the value is text.
+static bool scan_attribute_value(Scanner *scanner, TSLexer *lexer, int32_t quote,
+                                 enum TokenType text_symbol) {
+  lexer->result_symbol = text_symbol;
+  bool text = false;
+  while (!at_value_end(lexer, quote)) {
+    bool brace = lexer->lookahead == '{';
+    if (brace) {
+      lexer->mark_end(lexer);
+    }
+    advance(lexer);
+    if (!brace || lexer->lookahead != '{') {
+      text = true;
+      continue;
+    }
+    advance(lexer);
+    if (!text) {
+      lexer->mark_end(lexer);
+    }
+    if (interpolation_closes_in_value(lexer, quote)) {
+      if (!text) {
+        Tag tag = (Tag){INTERPOLATION, {0}};
+        array_push(&scanner->tags, tag);
+        lexer->result_symbol = INTERPOLATION_START;
+      }
+      return true;
+    }
+    text = true;
+  }
+  lexer->mark_end(lexer);
+  return text;
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   if (valid_symbols[RAW_TEXT] && !valid_symbols[START_TAG_NAME] &&
       !valid_symbols[END_TAG_NAME]) {
     return scan_raw_text(scanner, lexer);
   }
 
+  if (valid_symbols[UNQUOTED_VALUE_END] && !valid_symbols[RAW_TEXT] &&
+      is_unquoted_value_end(lexer->lookahead)) {
+    lexer->result_symbol = UNQUOTED_VALUE_END;
+    return true;
+  }
+
+  if (valid_symbols[DOUBLE_QUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    return scan_attribute_value(scanner, lexer, '"', DOUBLE_QUOTED_VALUE_TEXT);
+  }
+
+  if (valid_symbols[SINGLE_QUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    return scan_attribute_value(scanner, lexer, '\'', SINGLE_QUOTED_VALUE_TEXT);
+  }
+
   while (iswspace(lexer->lookahead)) {
     skip(lexer);
+  }
+
+  if (valid_symbols[UNQUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    return scan_attribute_value(scanner, lexer, 0, UNQUOTED_VALUE_TEXT);
   }
 
   switch (lexer->lookahead) {
