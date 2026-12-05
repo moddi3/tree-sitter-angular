@@ -7,12 +7,11 @@ Binary assignment - +=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - -=
@@ -23,12 +22,11 @@ Binary assignment - -=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - *=
@@ -39,12 +37,11 @@ Binary assignment - *=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - /=
@@ -55,12 +52,11 @@ Binary assignment - /=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - %=
@@ -71,12 +67,11 @@ Binary assignment - %=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - &=
@@ -87,12 +82,11 @@ Binary assignment - &=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - ^=
@@ -103,12 +97,11 @@ Binary assignment - ^=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - |=
@@ -119,12 +112,11 @@ Binary assignment - |=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - **=
@@ -135,12 +127,11 @@ Binary assignment - **=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - <<=
@@ -151,12 +142,11 @@ Binary assignment - <<=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - >>=
@@ -167,12 +157,11 @@ Binary assignment - >>=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - ||=
@@ -183,12 +172,11 @@ Binary assignment - ||=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - &&=
@@ -199,12 +187,11 @@ Binary assignment - &&=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - ??=
@@ -215,12 +202,11 @@ Binary assignment - ??=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
 
 ========================
 Binary assignment - >>>=
@@ -231,9 +217,8 @@ Binary assignment - >>>=
 ---
 
 (document
- (interpolation
-  (binary_expression
-    (expression
-     (number))
-    (expression
-     (number)))))
+  (interpolation
+    (binary_expression
+      (number)
+      (expression
+        (number)))))
