@@ -60,6 +60,15 @@
           }
         },
         {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_interpolation_text"
+          },
+          "named": true,
+          "value": "text"
+        },
+        {
           "type": "PREC",
           "value": 1,
           "content": {
@@ -2025,6 +2034,23 @@
             {
               "type": "SYMBOL",
               "name": "concatenation_expression"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "ALIAS",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_interpolation_comment"
+              },
+              "named": true,
+              "value": "comment"
+            },
+            {
+              "type": "BLANK"
             }
           ]
         },
@@ -4093,6 +4119,14 @@
     {
       "type": "SYMBOL",
       "name": "_empty_quoted_string"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_interpolation_comment"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_interpolation_text"
     }
   ],
   "inline": [],
