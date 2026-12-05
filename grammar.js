@@ -9,6 +9,19 @@
 
 const HTML = require('tree-sitter-html/grammar');
 
+// Angular decodes character references in an attribute value and in an interpolation before it
+// parses the expression, so `&`, `<` and `>` in an operator can be raw or a named, decimal or hex
+// reference (_consumeEntity and decodeEntity in Angular's ml_parser).
+const SPELLINGS = {
+  '&': '&|&(amp|AMP);|&#0*38;|&#[xX]0*26;',
+  '<': '<|&(lt|LT);|&#0*60;|&#[xX]0*3[cC];',
+  '>': '>|&(gt|GT);|&#0*62;|&#[xX]0*3[eE];',
+};
+
+// One token for an operator in any mix of those spellings.
+const anySpelling = (operator) =>
+  token(new RegExp([...operator].map((c) => (SPELLINGS[c] ? `(${SPELLINGS[c]})` : c)).join('')));
+
 const PREC = {
   PIPE_ARGUMENT: -2,
   ASSIGN: 1,
@@ -60,9 +73,12 @@ module.exports = grammar(HTML, {
         original,
       ),
 
+    // Angular makes an entity only when `;` ends it (_consumeEntity), so `&amp` without one is text.
+    entity: (_) => /&(#[xX][0-9a-fA-F]+|#[0-9][0-9a-fA-F]*|[A-Za-z][A-Za-z0-9]*);/,
+
     // ---------- Overrides ----------
     attribute_name: (_) => /[^<>\*.\[\]\(\)"'=\s]+/,
-    text: (_) => /[^<>@{}&\s]([^<>@{}&]*[^<>@{}&\s])?/,
+    text: (_) => /[^<>@{}&\s]([^<>@{}&]*[^<>@{}&\s])?|&/,
 
     // ----------- Statement block --------
     statement_block: ($) => prec.right(seq('{', repeat($._node), '}')),
@@ -609,7 +625,7 @@ module.exports = grammar(HTML, {
         PREC.ARROW,
         seq(
           field('parameters', choice($.identifier, $.arrow_function_parameters)),
-          '=>',
+          alias(anySpelling('=>'), '=>'),
           field('body', $._expression),
         ),
       ),
@@ -633,7 +649,7 @@ module.exports = grammar(HTML, {
       choice(
         ...[
           [PREC.OR, '||'],
-          [PREC.AND, '&&'],
+          [PREC.AND, anySpelling('&&')],
         ].map(([precedence, operator]) =>
           prec.left(
             precedence,
@@ -660,7 +676,18 @@ module.exports = grammar(HTML, {
       choice(
         ...[
           [prec.left, PREC.EQUALITY, choice('==', '===', '!=', '!==')],
-          [prec.left, PREC.RELATIONAL, choice('<', '<=', '>', '>=', 'in', 'instanceof')],
+          [
+            prec.left,
+            PREC.RELATIONAL,
+            choice(
+              alias(anySpelling('<'), '<'),
+              alias(anySpelling('<='), '<='),
+              alias(anySpelling('>'), '>'),
+              alias(anySpelling('>='), '>='),
+              'in',
+              'instanceof',
+            ),
+          ],
           [prec.left, PREC.ADDITIVE, choice('+', '-')],
           [prec.left, PREC.MULTIPLICATIVE, choice('*', '/', '%')],
           [prec.right, PREC.EXPONENT, '**'],
@@ -681,7 +708,7 @@ module.exports = grammar(HTML, {
             field(
               'operator',
               choice(
-                '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '^=', '|=', '&&=', '||=', '??=',
+                '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '^=', '|=', alias(anySpelling('&&='), '&&='), '||=', '??=',
               ),
             ),
             field('right', $._expression),
