@@ -454,8 +454,40 @@ module.exports = grammar(HTML, {
         prec(1, $.animation_binding),
         prec(1, $.event_binding),
         prec(1, $.structural_directive),
+        $._canonical_binding,
         $._normal_attribute, // <-- This needs to be hidden from syntax tree
       ),
+
+    // Angular's BIND_NAME_REGEXP: bind-x is [x], on-x is (x) and bindon-x is [(x)].
+    _canonical_binding: ($) =>
+      choice(
+        alias($._canonical_property_binding, $.property_binding),
+        alias($._canonical_event_binding, $.event_binding),
+        alias($._canonical_two_way_binding, $.two_way_binding),
+        alias($._canonical_animation_binding, $.animation_binding),
+      ),
+    _canonical_property_binding: ($) =>
+      seq(
+        token(prec(1, 'bind-')),
+        choice($.binding_name, $.class_binding),
+        optional($._binding_assignment),
+      ),
+    _canonical_event_binding: ($) =>
+      seq(token(prec(1, 'on-')), alias($._event_name, $.binding_name), $._binding_assignment),
+    _canonical_two_way_binding: ($) =>
+      seq(token(prec(1, 'bindon-')), $.binding_name, $._binding_assignment),
+    _canonical_animation_binding: ($) =>
+      choice(
+        seq(
+          token(prec(1, 'bind-@')),
+          optional('.'),
+          $.binding_name,
+          optional(field('trigger', $._binding_assignment)),
+        ),
+        seq(token(prec(1, 'on-@')), $.binding_name, $._binding_assignment),
+      ),
+    // In bind-attr.x the dot continues the name, ahead of an attribute name that starts with one.
+    _binding_name_dot: (_) => token(prec(1, '.')),
 
     // ---------- Structural Directives ---------
     structural_directive: ($) =>
@@ -610,7 +642,7 @@ module.exports = grammar(HTML, {
     binding_member_expression: ($) =>
       seq(
         field('object', $._binding_primitive),
-        '.',
+        alias($._binding_name_dot, '.'),
         choice(
           field('property', alias($.binding_identifier, $.identifier)),
           field('unit', $.style_unit),
@@ -624,7 +656,10 @@ module.exports = grammar(HTML, {
       ),
 
     class_binding: ($) =>
-      seq(alias('class', $.identifier), optional(seq('.', $.class_name))),
+      seq(
+        alias('class', $.identifier),
+        optional(seq(alias($._binding_name_dot, '.'), $.class_name)),
+      ),
 
     class_name: () =>
       token(

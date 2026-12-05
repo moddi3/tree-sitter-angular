@@ -1,0 +1,119 @@
+==============================================
+Canonical property, event and two-way bindings
+==============================================
+
+<input bind-value="v" bind-hidden on-input="f()" bindon-ngModel="m">
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))
+          (expression
+            (identifier))))
+      (attribute
+        (property_binding
+          (binding_name
+            (identifier))))
+      (attribute
+        (event_binding
+          (binding_name
+            (identifier))
+          (expression
+            (call_expression
+              function: (identifier)))))
+      (attribute
+        (two_way_binding
+          (binding_name
+            (identifier))
+          (expression
+            (identifier)))))))
+
+======================================================================
+Canonical animation, attribute, class, style and global event bindings
+======================================================================
+
+<div bind-@fade="state" on-@fade.done="f()" bind-attr.role="r" bind-class.active="a" bind-style.width.px="w" on-window:resize="g()"></div>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (animation_binding
+          (binding_name
+            (identifier))
+          trigger: (expression
+            (identifier))))
+      (attribute
+        (animation_binding
+          (binding_name
+            (member_expression
+              object: (identifier)
+              property: (identifier)))
+          (expression
+            (call_expression
+              function: (identifier)))))
+      (attribute
+        (property_binding
+          (binding_name
+            (member_expression
+              object: (identifier)
+              property: (identifier)))
+          (expression
+            (identifier))))
+      (attribute
+        (property_binding
+          (class_binding
+            (identifier)
+            (class_name))
+          (expression
+            (identifier))))
+      (attribute
+        (property_binding
+          (binding_name
+            (member_expression
+              object: (member_expression
+                object: (identifier)
+                property: (identifier))
+              unit: (style_unit)))
+          (expression
+            (identifier))))
+      (attribute
+        (event_binding
+          (binding_name
+            target: (identifier)
+            (identifier))
+          (expression
+            (call_expression
+              function: (identifier))))))
+    (end_tag
+      (tag_name))))
+
+======================================
+let- and ref- prefixes stay attributes
+======================================
+
+<ng-template let-item="x" ref-tpl></ng-template>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (attribute_name)
+        (quoted_attribute_value
+          (attribute_value)))
+      (attribute
+        (attribute_name)))
+    (end_tag
+      (tag_name))))
