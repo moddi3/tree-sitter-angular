@@ -2982,11 +2982,39 @@
         "required": false,
         "types": [
           {
+            "type": "arrow_function",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "conditional_expression",
+            "named": true
+          },
+          {
             "type": "expression",
             "named": true
           },
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "nullish_coalescing_expression",
+            "named": true
+          },
+          {
+            "type": "regular_expression",
+            "named": true
+          },
+          {
+            "type": "ternary_expression",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
             "named": true
           }
         ]
@@ -3050,17 +3078,7 @@
     "named": true,
     "fields": {
       "alias": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "named": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -3104,6 +3122,10 @@
         },
         {
           "type": "special_keyword",
+          "named": true
+        },
+        {
+          "type": "structural_assignment",
           "named": true
         },
         {

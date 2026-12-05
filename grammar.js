@@ -394,58 +394,95 @@ module.exports = grammar(HTML, {
         '*',
         alias($.attribute_name, $.identifier),
         optional(
-          seq(
-            '=',
-            choice($._double_quote, $._single_quote),
-            choice($.structural_expression, $.structural_declaration),
-            choice($._double_quote, $._single_quote),
+          choice(
+            seq('=', alias($._empty_quoted_string, '""')),
+            ...[$._double_quote, $._single_quote].map((quote) =>
+              seq('=', quote, choice($.structural_expression, $.structural_declaration), quote),
+            ),
           ),
         ),
       ),
 
+    // Follows parseTemplateBindings: a first expression, then bindings in any order, each with an
+    // optional `;` or `,` before it.
     structural_expression: ($) =>
       seq(
         $._any_expression,
         optional($._alias),
-        optional($._else_template_expression),
-        optional($._context_expression),
+        repeat(
+          seq(
+            optional(choice(';', ',')),
+            choice(
+              $._then_template_expression,
+              $._else_template_expression,
+              $._context_expression,
+              $.structural_assignment,
+            ),
+          ),
+        ),
+        optional($._structural_end),
       ),
 
     structural_declaration: ($) =>
       seq(
         alias('let', $.special_keyword),
-        seq(
-          $.structural_assignment,
-          repeat(seq(choice(';', ','), $.structural_assignment)),
-        ),
+        alias($._let_binding, $.structural_assignment),
+        repeat(seq(optional(choice(';', ',')), $.structural_assignment)),
+        optional($._structural_end),
       ),
 
+    // A key with no value ends the bindings: Angular reads the next token as its value otherwise.
+    _structural_end: ($) =>
+      choice(';', ',', seq(optional(choice(';', ',')), alias($._bare_key, $.structural_assignment))),
+    _bare_key: ($) => prec(1, field('name', $.identifier)),
+
+    // A binding after the first. Only the binding right after the leading `let` takes an operator.
     structural_assignment: ($) =>
       choice(
-        seq(field('name', $.identifier), ':', field('value', $.identifier)),
+        seq(alias('let', $.special_keyword), $._let_binding),
+        prec(1, seq(field('name', $.identifier), ':', field('value', $.identifier))),
+        seq(
+          field('name', $.identifier),
+          optional(':'),
+          field('value', $._any_expression),
+          optional($._alias),
+        ),
+        seq(field('name', $.identifier), $._alias),
+      ),
+
+    _let_binding: ($) =>
+      choice(
         prec.left(
           PREC.ALIAS,
           seq(
-            optional(alias('let', $.special_keyword)),
             field('name', $.identifier),
-            field('operator', choice($.identifier, '=')),
-            field('value', $.expression),
+            field('operator', choice($._structural_operator, '=')),
+            field('value', $._any_expression),
             optional($._alias),
           ),
         ),
         seq(field('name', $.identifier), optional($._alias)),
       ),
 
+    _structural_operator: ($) => prec(PREC.ALIAS, $.identifier),
     _alias: ($) => seq(alias('as', $.special_keyword), field('alias', $.identifier)),
-    _else_template_expression: ($) =>
-      seq(';', alias('else', $.special_keyword), $.identifier),
-    _context_expression: ($) =>
+    _then_template_expression: ($) =>
       seq(
-        ';',
-        choice(alias('context', $.special_keyword), field('named', $.identifier)),
-        ':',
-        $._any_expression,
+        alias('then', $.special_keyword),
+        optional(':'),
+        $._template_reference,
+        optional($._alias),
       ),
+    _else_template_expression: ($) =>
+      seq(
+        alias('else', $.special_keyword),
+        optional(':'),
+        $._template_reference,
+        optional($._alias),
+      ),
+    _template_reference: ($) => choice(prec(1, $.identifier), $._any_expression),
+    _context_expression: ($) =>
+      seq(alias('context', $.special_keyword), optional(':'), $._any_expression),
 
     // ---------- Bindings ----------
     property_binding: ($) =>
