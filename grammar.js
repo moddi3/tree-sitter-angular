@@ -231,9 +231,11 @@ module.exports = grammar(HTML, {
         field('name', $.identifier),
         alias('of', $.special_keyword),
         field('value', $._any_expression),
+        optional(alias($._block_parameter_comment, $.comment)),
         ';',
         alias('track', $.special_keyword),
         field('track', $._any_expression),
+        optional(alias($._block_parameter_comment, $.comment)),
       ),
 
     for_reference: ($) =>
@@ -280,8 +282,15 @@ module.exports = grammar(HTML, {
         ),
       ),
 
-    if_condition: ($) => prec.right(PREC.CALL, $._any_expression),
+    if_condition: ($) =>
+      prec.right(
+        PREC.CALL,
+        seq($._any_expression, optional(alias($._block_parameter_comment, $.comment))),
+      ),
     if_reference: ($) => seq(';', alias('as', $.special_keyword), $.identifier),
+
+    // Angular strips a comment up to the end of its block parameter: the next `;` or unbalanced `)`.
+    _block_parameter_comment: (_) => token(seq('//', /([^;()]|\([^()]*\))*/)),
 
     // -------- ICU expressions ---------
     icu_expression: ($) =>
