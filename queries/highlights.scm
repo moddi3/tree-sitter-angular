@@ -15,7 +15,8 @@
 
 (pipe_call
   arguments: (pipe_arguments
-    (identifier) @variable.parameter))
+    (expression
+      (identifier) @variable.parameter)))
 
 (structural_directive
   "*" @keyword
@@ -57,6 +58,10 @@
   function: (identifier) @function)
 
 (call_expression
+  function: (member_expression
+    property: (identifier) @function))
+
+(call_expression
   function: ((identifier) @function.builtin
     (#eq? @function.builtin "$any")))
 
@@ -80,6 +85,9 @@
 
 ((control_keyword) @keyword.exception
   (#eq? @keyword.exception "error"))
+
+((unary_operator) @keyword.operator
+  (#any-of? @keyword.operator "typeof" "void"))
 
 ((identifier) @boolean
   (#any-of? @boolean "true" "false"))
@@ -129,14 +137,10 @@
   "."
   ","
   "?."
-  "!."
 ] @punctuation.delimiter
 
 (nullish_coalescing_expression
   (coalescing_operator) @operator)
-
-(concatenation_expression
-  "+" @operator)
 
 (icu_clause) @keyword.operator
 
@@ -145,7 +149,6 @@
 (binary_expression
   [
     "-"
-    "&&"
     "+"
     "<"
     "<="
@@ -158,9 +161,11 @@
     ">="
     "*"
     "/"
-    "||"
     "%"
   ] @operator)
+
+(binary_expression
+  "instanceof" @keyword.operator)
 
 (arrow_function
   "=>" @operator)

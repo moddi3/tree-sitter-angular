@@ -112,7 +112,8 @@ Untagged template literal - complex
               (template_chars)
               (template_substitution
                 (expression
-                  (identifier)
+                  (expression
+                    (identifier))
                   (pipe_sequence
                     (pipe_operator)
                     (pipe_call
@@ -155,13 +156,54 @@ Untagged template literal - interpolation with pipe
 (document
   (interpolation
     (expression
+      (expression
         (template_string
-        (template_chars)
-        (template_substitution
-          (expression
-            (identifier))))
+          (template_chars)
+          (template_substitution
+            (expression
+              (identifier)))))
       (pipe_sequence
         (pipe_operator)
         (pipe_call
           (identifier))))))
 
+
+========================
+Tagged template literal
+========================
+
+{{ tag`Hello ${name}` }}
+
+---
+
+(document
+  (interpolation
+    (expression
+      (call_expression
+        function: (identifier)
+        arguments: (template_string
+          (template_chars)
+          (template_substitution
+            (expression
+              (identifier))))))))
+
+========================
+Tagged template literal - member tag
+========================
+
+{{ i18n.format`Total: ${total}` }}
+
+---
+
+(document
+  (interpolation
+    (expression
+      (call_expression
+        function: (member_expression
+          object: (identifier)
+          property: (identifier))
+        arguments: (template_string
+          (template_chars)
+          (template_substitution
+            (expression
+              (identifier))))))))

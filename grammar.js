@@ -10,9 +10,24 @@
 const HTML = require('tree-sitter-html/grammar');
 
 const PREC = {
-  ARROW: 0,
+  PIPE_ARGUMENT: -2,
+  ASSIGN: 1,
   CALL: 1,
   ALIAS: 2,
+  ARROW: 2,
+  TERNARY: 3,
+  PIPE: 4,
+  OR: 5,
+  AND: 6,
+  NULLISH: 7,
+  EQUALITY: 8,
+  RELATIONAL: 9,
+  ADDITIVE: 10,
+  MULTIPLICATIVE: 11,
+  EXPONENT: 12,
+  UNARY: 13,
+  POSTFIX: 14,
+  MEMBER: 15,
 };
 
 module.exports = grammar(HTML, {
@@ -90,7 +105,7 @@ module.exports = grammar(HTML, {
 
     _switch_body_expression: ($) =>
       prec.left(
-        seq('(', field('value', $.expression), ')', field('body', $.switch_body)),
+        seq('(', field('value', $._any_expression), ')', field('body', $.switch_body)),
       ),
 
     switch_body: ($) =>
@@ -215,10 +230,10 @@ module.exports = grammar(HTML, {
       seq(
         field('name', $.identifier),
         alias('of', $.special_keyword),
-        field('value', $.expression),
+        field('value', $._any_expression),
         ';',
         alias('track', $.special_keyword),
-        field('track', $.expression),
+        field('track', $._any_expression),
       ),
 
     for_reference: ($) =>
@@ -268,88 +283,11 @@ module.exports = grammar(HTML, {
     if_condition: ($) => prec.right(PREC.CALL, $._any_expression),
     if_reference: ($) => seq(';', alias('as', $.special_keyword), $.identifier),
 
-    // ---------- Expressions -----------
-    _any_expression: ($) =>
-      choice(
-        $.arrow_function,
-        $.binary_expression,
-        $.unary_expression,
-        $.expression,
-        $.ternary_expression,
-        $.nullish_coalescing_expression,
-        $.regular_expression,
-        prec(3, $.conditional_expression),
-      ),
-
-    arrow_function: ($) =>
-      prec.right(
-        PREC.ARROW,
-        seq(
-          field('parameters', choice(
-            $.identifier,
-            $.arrow_function_parameters,
-          )),
-          '=>',
-          field('body', $._any_expression),
-        ),
-      ),
-
-    arrow_function_parameters: ($) =>
-      seq(
-        '(',
-        optional(seq(
-          $.identifier,
-          repeat(seq(',', $.identifier)),
-        )),
-        ')',
-      ),
-
-    regular_expression: ($) =>
-      seq(
-        '/',
-        field('pattern', $.regular_expression_pattern),
-        token.immediate(prec(1, '/')),
-        optional(field('flags', $.regular_expression_flags)),
-        optional(seq('.', $.call_expression)),
-      ),
-
-    regular_expression_pattern: (_) =>
-      token.immediate(
-        prec(
-          -1,
-          repeat1(
-            choice(
-              seq(
-                '[',
-                repeat(
-                  choice(
-                    /\\./, // escaped character
-                    /[^\]\n\\]/, // any character besides ']', '\' or '\n'
-                  ),
-                ),
-                ']',
-              ),
-              /\\./, // escaped character
-              /[^/\\\[\n]/, // any character besides '[', '\', '/', '\n'
-            ),
-          ),
-        ),
-      ),
-
-    regular_expression_flags: () => token.immediate(/[dgimsuvy]+/),
-
-    assignment_expression: ($) =>
-      seq(
-        field('name', choice($.member_expression, $.identifier)),
-        '=',
-        field('value', $._any_expression),
-      ),
-
     // -------- ICU expressions ---------
     icu_expression: ($) =>
       seq(
         '{',
-        choice($._any_expression, $.concatenation_expression),
+        $._any_expression,
         ',',
         $.icu_clause,
         ',',
@@ -367,15 +305,13 @@ module.exports = grammar(HTML, {
     interpolation: ($) =>
       seq(
         alias($._interpolation_start, '{{'),
-        choice($._any_expression, $.concatenation_expression),
+        $._any_expression,
+        optional(alias($._interpolation_comment, $.comment)),
         alias($._interpolation_end, '}}'),
       ),
 
-    concatenation_expression: ($) =>
-      prec(
-        2,
-        seq($._primitive, '+', $.expression, optional(repeat(seq('+', $._primitive)))),
-      ),
+    _interpolation_comment: (_) => token(seq('//', /([^}]|\}[^}])*/)),
+    _binding_comment: (_) => token(seq('//', /[^"]*/)),
 
     // ---------- Property Binding ---------
     attribute: ($) =>
@@ -429,7 +365,7 @@ module.exports = grammar(HTML, {
             optional(alias('let', $.special_keyword)),
             field('name', $.identifier),
             field('operator', choice($.identifier, '=')),
-            field('value', $.expression),
+            field('value', $._any_expression),
             optional($._alias),
           ),
         ),
@@ -461,8 +397,9 @@ module.exports = grammar(HTML, {
         seq(
           '=',
           $._double_quote,
-          optional(choice($._any_expression, $.assignment_expression)),
-          repeat(seq(';', optional(choice($._any_expression, $.assignment_expression)))),
+          optional($._any_expression),
+          repeat(seq(';', optional($._any_expression))),
+          optional(alias($._binding_comment, $.comment)),
           $._double_quote,
         ),
       ),
@@ -503,132 +440,291 @@ module.exports = grammar(HTML, {
         optional(seq('=', choice($.attribute_value, $.quoted_attribute_value))),
       ),
 
-    // ---------- Expressions ---------
-    // untagged template literal
-    template_string: ($) =>
-      seq(
-        $._backtick,
-        repeat(choice($.template_chars, $.template_substitution)),
-        $._backtick,
+    // ---------- Expressions -----------
+    // Follows _ParseAST in Angular's packages/compiler/src/expression_parser/parser.ts:
+    // pipe < conditional < || < && < ?? < equality < relational < additive < multiplicative
+    // < ** < prefix < postfix update < call chain < primary.
+    _any_expression: ($) => choice($._expression, $.expression),
+
+    // A piped expression, or a primary operand. Pipes bind loosest, except inside the branches
+    // of a conditional.
+    expression: ($) => prec.left(PREC.PIPE, seq($._expression, field('pipes', $.pipe_sequence))),
+
+    _expression: ($) =>
+      choice(
+        alias($._primitive, $.expression),
+        $.assignment_expression,
+        $.arrow_function,
+        $.ternary_expression,
+        $.conditional_expression,
+        $.nullish_coalescing_expression,
+        $.binary_expression,
+        $.unary_expression,
+        $.update_expression,
       ),
 
-    template_chars: (_) => token.immediate(prec(1, /(?:[^$`\\]+|\\.)+/)),
+    _primitive: ($) =>
+      choice(
+        $.identifier,
+        $.number,
+        $.string,
+        $.template_string,
+        $.regular_expression,
+        $.object,
+        $.array,
+        $.group,
+        $.member_expression,
+        $.bracket_expression,
+        $.call_expression,
+        alias($._tagged_template, $.call_expression),
+        $.non_null_expression,
+      ),
 
-    template_substitution: ($) => seq('${', $._any_expression, '}'),
+    // Angular reads an assignment where it reads a property or key, so `a + b = c` is `a + (b = c)`.
+    assignment_expression: ($) =>
+      prec.right(
+        PREC.ASSIGN,
+        seq(field('name', $._primitive), '=', field('value', $._any_expression)),
+      ),
 
-    // Expression
-    expression: ($) => seq($._primitive, optional(field('pipes', $.pipe_sequence))),
-
-    // Unary expression
-    unary_expression: ($) =>
-      seq(field('operator', alias('!', $.unary_operator)), field('value', choice($.expression, $.unary_expression))),
-
-    // Binary expression
-    binary_expression: ($) =>
-      prec.left(
-        PREC.CALL,
+    arrow_function: ($) =>
+      prec.right(
+        PREC.ARROW,
         seq(
-          field('left', $.expression),
-          field('operator', $._binary_op),
-          field('right', choice($.binary_expression, $.expression)),
+          field('parameters', choice($.identifier, $.arrow_function_parameters)),
+          '=>',
+          field('body', $._expression),
         ),
       ),
 
-    // Ternary expression
+    arrow_function_parameters: ($) =>
+      seq('(', optional(seq($.identifier, repeat(seq(',', $.identifier)))), ')'),
+
     ternary_expression: ($) =>
       prec.right(
-        PREC.CALL,
+        PREC.TERNARY,
         seq(
-          field('condition', $._any_expression),
+          field('condition', $._expression),
           alias('?', $.ternary_operator),
-          field('consequence', choice($.group, $._primitive, $._short_concat_expression)),
+          field('consequence', $._any_expression),
           alias(':', $.ternary_operator),
-          field('alternative', choice($.group, $._any_expression)),
+          field('alternative', $._any_expression),
         ),
       ),
 
-    _short_concat_expression: ($) => seq($._primitive, '+', $._primitive),
-
-    // Nullish coalescing expression
-    nullish_coalescing_expression: ($) =>
-      seq(
-        field('condition', $._any_expression),
-        alias('??', $.coalescing_operator),
-        field('default', $._primitive),
-      ),
-
-    // Conditional expression
     conditional_expression: ($) =>
-      prec.right(
-        PREC.CALL,
-        seq(
-          field('left', choice($._primitive, $.unary_expression, $.binary_expression)),
-          alias(choice('||', '&&'), $.conditional_operator),
-          field(
-            'right',
-            choice(
-              $._primitive,
-              $.unary_expression,
-              $.binary_expression,
-              $.conditional_expression,
+      choice(
+        ...[
+          [PREC.OR, '||'],
+          [PREC.AND, '&&'],
+        ].map(([precedence, operator]) =>
+          prec.left(
+            precedence,
+            seq(
+              field('left', $._expression),
+              alias(operator, $.conditional_operator),
+              field('right', $._expression),
             ),
           ),
         ),
       ),
 
+    nullish_coalescing_expression: ($) =>
+      prec.left(
+        PREC.NULLISH,
+        seq(
+          field('condition', $._expression),
+          alias('??', $.coalescing_operator),
+          field('default', $._expression),
+        ),
+      ),
+
+    binary_expression: ($) =>
+      choice(
+        ...[
+          [prec.left, PREC.EQUALITY, choice('==', '===', '!=', '!==')],
+          [prec.left, PREC.RELATIONAL, choice('<', '<=', '>', '>=', 'in', 'instanceof')],
+          [prec.left, PREC.ADDITIVE, choice('+', '-')],
+          [prec.left, PREC.MULTIPLICATIVE, choice('*', '/', '%')],
+          [prec.right, PREC.EXPONENT, '**'],
+        ].map(([associativity, precedence, operator]) =>
+          associativity(
+            precedence,
+            seq(
+              field('left', $._expression),
+              field('operator', operator),
+              field('right', $._expression),
+            ),
+          ),
+        ),
+        prec.right(
+          PREC.ASSIGN,
+          seq(
+            field('left', $._primitive),
+            field(
+              'operator',
+              choice(
+                '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '^=', '|=', '&&=', '||=', '??=',
+              ),
+            ),
+            field('right', $._expression),
+          ),
+        ),
+      ),
+
+    unary_expression: ($) =>
+      prec(PREC.UNARY, seq(field('operator', $.unary_operator), field('value', $._expression))),
+
+    unary_operator: () => choice('!', '+', '-', 'typeof', 'void'),
+
+    update_expression: ($) => {
+      const operator = field('operator', choice('++', '--'));
+      return choice(
+        prec.left(PREC.POSTFIX, seq(field('argument', $._primitive), operator)),
+        prec(PREC.UNARY, seq(operator, field('argument', $._expression))),
+      );
+    },
+
+    // ---------- Call chain ----------
+    member_expression: ($) =>
+      prec(
+        PREC.MEMBER,
+        seq(
+          field('object', $._primitive),
+          choice('.', '?.'),
+          field('property', $.identifier),
+        ),
+      ),
+
+    bracket_expression: ($) =>
+      prec(
+        PREC.MEMBER,
+        seq(
+          field('object', $._primitive),
+          optional('?.'),
+          '[',
+          field('property', $._any_expression),
+          ']',
+        ),
+      ),
+
+    call_expression: ($) =>
+      prec(
+        PREC.MEMBER,
+        seq(
+          field('function', $._primitive),
+          optional('?.'),
+          '(',
+          optional(field('arguments', $.arguments)),
+          ')',
+        ),
+      ),
+
+    _tagged_template: ($) =>
+      prec(
+        PREC.MEMBER,
+        seq(field('function', $._primitive), field('arguments', $.template_string)),
+      ),
+
+    non_null_expression: ($) => prec(PREC.MEMBER, seq($._primitive, '!')),
+
+    arguments: ($) => seq($._argument, repeat(seq(',', $._argument))),
+
+    _argument: ($) => choice($._any_expression, $.spread, $._timed_argument),
+
+    _timed_argument: ($) => seq($.number, $.unit),
+
+    spread: ($) => seq('...', $._any_expression),
+
     // ---------- Pipes ---------
-    pipe_sequence: ($) => repeat1(seq(alias('|', $.pipe_operator), $.pipe_call)),
+    pipe_sequence: ($) => prec.right(repeat1(seq(alias('|', $.pipe_operator), $.pipe_call))),
 
     pipe_call: ($) =>
-      seq(field('name', $.identifier), optional(field('arguments', $.pipe_arguments))),
+      prec.right(seq(field('name', $.identifier), optional(field('arguments', $.pipe_arguments)))),
 
-    pipe_arguments: ($) => repeat1($._pipe_argument),
-    _pipe_argument: ($) => seq(':', $._primitive),
+    pipe_arguments: ($) => prec.right(repeat1($._pipe_argument)),
+    _pipe_argument: ($) => prec(PREC.PIPE_ARGUMENT, seq(':', $._expression)),
 
-    // ---------- Primitives ----------
-    _primitive: ($) =>
-      choice(
-        $.object,
-        $.array,
-        $.identifier,
-        $.string,
-        $.template_string,
-        $.number,
-        $.group,
-        $.call_expression,
-        $.member_expression,
-        $.bracket_expression,
+    // ---------- Literals ----------
+    regular_expression: ($) =>
+      seq(
+        '/',
+        field('pattern', $.regular_expression_pattern),
+        token.immediate(prec(1, '/')),
+        optional(field('flags', $.regular_expression_flags)),
       ),
 
-    // Object
-    object: ($) => seq('{', repeat(choice($.pair, $._shorthand, seq($.spread, optional(',')))), '}'),
+    regular_expression_pattern: (_) =>
+      token.immediate(
+        prec(
+          -1,
+          repeat1(
+            choice(
+              seq(
+                '[',
+                repeat(
+                  choice(
+                    /\\./, // escaped character
+                    /[^\]\n\\]/, // any character besides ']', '\' or '\n'
+                  ),
+                ),
+                ']',
+              ),
+              /\\./, // escaped character
+              /[^/\\\[\n]/, // any character besides '[', '\', '/', '\n'
+            ),
+          ),
+        ),
+      ),
+
+    regular_expression_flags: () => token.immediate(/[dgimsuvy]+/),
+
+    template_string: ($) =>
+      seq(
+        $._backtick,
+        repeat(
+          choice(
+            $.template_chars,
+            alias($._template_dollar, $.template_chars),
+            $.template_substitution,
+          ),
+        ),
+        $._backtick,
+      ),
+
+    // A `$` that does not start `${` is a plain character.
+    template_chars: (_) => token.immediate(prec(1, /(?:[^$`\\]|\\.|\$[^{`\\$])+/)),
+    _template_dollar: (_) => token.immediate('$'),
+
+    template_substitution: ($) => seq('${', $._any_expression, '}'),
+
+    object: ($) =>
+      seq(
+        '{',
+        optional(
+          seq($._object_member, repeat(seq(',', $._object_member)), optional(',')),
+        ),
+        '}',
+      ),
+
+    _object_member: ($) => choice($.pair, $.identifier, $.spread),
 
     pair: ($) =>
-      seq(
-        field('key', choice($.identifier, $.string)),
-        ':',
-        field('value', $._any_expression),
-        optional(','),
-      ),
+      seq(field('key', choice($.identifier, $.string)), ':', field('value', $._any_expression)),
 
-    _shorthand: ($) => seq($.identifier, optional(',')),
-    spread: ($) => seq('...', $._primitive),
-
-    // Array
     array: ($) =>
       seq(
         '[',
-        optional(seq(
-          choice($.expression, $.unary_expression, $.spread),
-          repeat(seq(',', choice($.expression, $.unary_expression, $.spread))),
-        )),
+        optional(
+          seq($._array_element, repeat(seq(',', $._array_element)), optional(',')),
+        ),
         ']',
       ),
 
-    // Identifier
+    _array_element: ($) => choice($._any_expression, $.spread),
+
     identifier: () => /[a-zA-Z_\$][a-zA-Z0-9_\$]*/,
 
-    // String
     string: ($) =>
       choice(
         seq(
@@ -658,56 +754,13 @@ module.exports = grammar(HTML, {
         ),
       ),
 
-    // Number
-    number: () => /[0-9]+\.?[0-9]*/,
+    // Digits with `_` separators, an optional fraction, and an optional exponent, as Angular's lexer scans them.
+    number: () =>
+      /(\d+(_\d+)*(\.(\d+(_\d+)*)?)?|\.\d+(_\d+)*)([eE][+-]?\d+)?/,
 
-    // Group
     group: ($) => seq('(', $._any_expression, ')'),
 
-    // Call expression
-    call_expression: ($) =>
-      prec.left(
-        PREC.CALL,
-        seq(
-          field('function', $.identifier),
-          '(',
-          optional(field('arguments', $.arguments)),
-          ')',
-        ),
-      ),
-    arguments: ($) =>
-      seq(
-        choice($._primitive, $.binary_expression, $.unary_expression, $._timed_argument, $.spread, $.arrow_function),
-        repeat(seq(',', choice($._primitive, $.spread, $.arrow_function))),
-      ),
-
-    _timed_argument: ($) => seq($.number, $.unit),
-
-    // Member expression
-    member_expression: ($) =>
-      seq(
-        field('object', $._primitive),
-        choice(
-          seq(
-            choice('.', '?.', '!.'),
-            choice(field('property', $.identifier), field('call', $.call_expression)),
-          ),
-        ),
-      ),
-
     style_unit: () => choice('px', '%'),
-
-    // Bracket expression
-    bracket_expression: ($) =>
-      prec.left(
-        PREC.CALL,
-        seq(
-          field('object', $._primitive),
-          '[',
-          field('property', $._any_expression),
-          ']',
-        ),
-      ),
 
     // ---------- Base ----------
     unit: () => choice('ms', 's'),
@@ -717,40 +770,5 @@ module.exports = grammar(HTML, {
     // eslint-disable-next-line quotes
     _single_quote: () => "'",
     _double_quote: () => '"',
-    _binary_op: () =>
-      choice(
-        '+',
-        '-',
-        '/',
-        '*',
-        '**',
-        '%',
-        '==',
-        '===',
-        '!=',
-        '!==',
-        '&&',
-        '||',
-        '<',
-        '<=',
-        '>',
-        'in',
-        '>=',
-        '+=',
-        '-=',
-        '*=',
-        '/=',
-        '%=',
-        '**=',
-        '<<=',
-        '>>=',
-        '>>>=',
-        '&=',
-        '^=',
-        '|=',
-        '&&=',
-        '||=',
-        '??=',
-      ),
   },
 });
