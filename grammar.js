@@ -75,6 +75,7 @@ module.exports = grammar(HTML, {
         $.defer_statement,
         $.switch_statement,
         $.let_statement,
+        $.boundary_statement,
         $._alternative_statement,
       ),
 
@@ -183,6 +184,7 @@ module.exports = grammar(HTML, {
       seq(
         alias($._control_flow_start, '@'),
         alias('error', $.control_keyword),
+        optional($.error_parameters),
         field('body', $.statement_block),
       ),
 
@@ -230,6 +232,33 @@ module.exports = grammar(HTML, {
         alias(choice('after', 'minimum'), $.special_keyword),
         field('value', $.number),
         optional($.unit),
+      ),
+
+    // ---------- Boundary Statement ----------
+
+    boundary_statement: ($) =>
+      seq(
+        alias($._control_flow_start, '@'),
+        alias('boundary', $.control_keyword),
+        field('body', $.statement_block),
+      ),
+
+    error_parameters: ($) =>
+      seq(
+        '(',
+        optional($._error_parameter),
+        repeat(seq(';', optional($._error_parameter))),
+        ')',
+      ),
+
+    _error_parameter: ($) =>
+      choice(
+        seq(alias('when', $.special_keyword), field('condition', $._any_expression)),
+        seq(
+          optional(alias('let', $.special_keyword)),
+          field('alias', choice($.assignment_expression, $.identifier)),
+          repeat(seq(',', field('alias', choice($.assignment_expression, $.identifier)))),
+        ),
       ),
 
     // ---------- For Statement ----------

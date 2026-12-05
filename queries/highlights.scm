@@ -85,7 +85,7 @@
   (#any-of? @keyword.coroutine "defer" "placeholder" "loading"))
 
 ((control_keyword) @keyword.exception
-  (#eq? @keyword.exception "error"))
+  (#any-of? @keyword.exception "boundary" "error"))
 
 ((unary_operator) @keyword.operator
   (#any-of? @keyword.operator "typeof" "void"))
