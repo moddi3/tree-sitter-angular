@@ -45,6 +45,8 @@ module.exports = grammar(HTML, {
       $._empty_quoted_string,
       $._interpolation_comment,
       $._interpolation_text,
+      $._unquoted_value_start,
+      $._unquoted_value_end,
     ]),
 
   rules: {
@@ -323,10 +325,12 @@ module.exports = grammar(HTML, {
       ),
 
     _binding_comment: (_) => token(seq('//', /[^"]*/)),
+    _single_quoted_binding_comment: (_) => token(seq('//', /[^']*/)),
 
     // ---------- Property Binding ---------
     attribute: ($) =>
       choice(
+        prec(1, alias($._unquoted_structural_directive, $.structural_directive)),
         prec(1, $.property_binding),
         prec(1, $.two_way_binding),
         prec(1, $.animation_binding),
@@ -396,7 +400,7 @@ module.exports = grammar(HTML, {
 
     // ---------- Bindings ----------
     property_binding: ($) =>
-      seq('[', choice($.binding_name, $.class_binding), ']', $._binding_assignment),
+      seq('[', choice($.binding_name, $.class_binding), ']', optional($._binding_assignment)),
     event_binding: ($) => seq('(', $.binding_name, ')', $._binding_assignment),
     two_way_binding: ($) => seq('[(', $.binding_name, ')]', $._binding_assignment),
     animation_binding: ($) =>
@@ -405,14 +409,30 @@ module.exports = grammar(HTML, {
     _binding_assignment: ($) =>
       choice(
         seq('=', alias($._empty_quoted_string, '""')),
-        seq(
-          '=',
-          $._double_quote,
-          optional($._any_expression),
-          repeat(seq(';', optional($._any_expression))),
-          optional(alias($._binding_comment, $.comment)),
-          $._double_quote,
+        ...[
+          [$._double_quote, $._binding_comment],
+          [$._single_quote, $._single_quoted_binding_comment],
+        ].map(([quote, comment]) =>
+          seq(
+            '=',
+            quote,
+            optional($._any_expression),
+            repeat(seq(';', optional($._any_expression))),
+            optional(alias(comment, $.comment)),
+            quote,
+          ),
         ),
+        seq('=', $._unquoted_value_start, $._any_expression, $._unquoted_value_end),
+      ),
+
+    _unquoted_structural_directive: ($) =>
+      seq(
+        '*',
+        alias($.attribute_name, $.identifier),
+        '=',
+        $._unquoted_value_start,
+        alias($._any_expression, $.structural_expression),
+        $._unquoted_value_end,
       ),
 
     binding_identifier: () => /[-a-zA-Z_\$][-a-zA-Z0-9_\$]*/,
@@ -747,6 +767,16 @@ module.exports = grammar(HTML, {
           $._single_quote,
           repeat(choice(token.immediate(/[^']/), $._escape_sequence)),
           $._single_quote,
+        ),
+        seq(
+          alias(token(choice('&quot;', '&#34;')), '"'),
+          repeat(choice(token.immediate(/[^"]/), $._escape_sequence)),
+          alias(token.immediate(choice('&quot;', '&#34;')), '"'),
+        ),
+        seq(
+          alias(token(choice('&#39;', '&apos;')), "'"),
+          repeat(choice(token.immediate(/[^']/), $._escape_sequence)),
+          alias(token.immediate(choice('&#39;', '&apos;')), "'"),
         ),
       ),
 

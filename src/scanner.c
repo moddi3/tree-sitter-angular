@@ -19,6 +19,8 @@ enum TokenType {
   EMPTY_QUOTED_STRING,
   INTERPOLATION_COMMENT,
   INTERPOLATION_TEXT,
+  UNQUOTED_VALUE_START,
+  UNQUOTED_VALUE_END,
 };
 
 // Text that Angular's lexer still reads as part of the last interpolation.
@@ -515,6 +517,11 @@ static bool scan_interpolation_text(TSLexer *lexer) {
   return true;
 }
 
+static bool is_unquoted_value_end(int32_t c) {
+  return iswspace(c) || c == '>' || c == '<' || c == '/' || c == '\'' || c == '"' ||
+         c == '=' || c == '\0';
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   InterpolationText pending_text = scanner->interpolation_text;
   scanner->interpolation_text = NO_INTERPOLATION_TEXT;
@@ -534,6 +541,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     return true;
   }
 
+  if (valid_symbols[UNQUOTED_VALUE_END] && !valid_symbols[RAW_TEXT] &&
+      is_unquoted_value_end(lexer->lookahead)) {
+    lexer->result_symbol = UNQUOTED_VALUE_END;
+    return true;
+  }
+
   while (iswspace(lexer->lookahead)) {
     skip(lexer);
   }
@@ -547,6 +560,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   if (interpolation_text && !lexer->eof(lexer) && lexer->lookahead != '<' &&
       lexer->lookahead != '{') {
     return scan_interpolation_text(lexer);
+  }
+
+  if (valid_symbols[UNQUOTED_VALUE_START] && !valid_symbols[RAW_TEXT] &&
+      !is_unquoted_value_end(lexer->lookahead)) {
+    lexer->result_symbol = UNQUOTED_VALUE_START;
+    return true;
   }
 
   switch (lexer->lookahead) {
@@ -646,10 +665,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     break;
 
   case '"':
+  case '\'':
     if (valid_symbols[EMPTY_QUOTED_STRING]) {
+      int32_t quote = lexer->lookahead;
       lexer->mark_end(lexer);
       advance(lexer);
-      if (lexer->lookahead == '"') {
+      if (lexer->lookahead == quote) {
         advance(lexer);
         lexer->mark_end(lexer);
         lexer->result_symbol = EMPTY_QUOTED_STRING;
