@@ -3739,17 +3739,7 @@
     "named": true,
     "fields": {
       "alias": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "named": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
@@ -3793,6 +3783,10 @@
         },
         {
           "type": "special_keyword",
+          "named": true
+        },
+        {
+          "type": "structural_assignment",
           "named": true
         },
         {

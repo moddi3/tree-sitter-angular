@@ -78,6 +78,47 @@ NgIf else
     (end_tag
       (tag_name))))
 
+==============
+NgIf then else
+==============
+
+<div *ngIf="cond; then thenBlock else elseBlock"></div>
+<div *ngIf="cond; then: thenBlock; else: elseBlock"></div>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_expression
+            (expression
+              (identifier))
+            (special_keyword)
+            (identifier)
+            (special_keyword)
+            (identifier)))))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_expression
+            (expression
+              (identifier))
+            (special_keyword)
+            (identifier)
+            (special_keyword)
+            (identifier)))))
+    (end_tag
+      (tag_name))))
+
 ===============
 NgIf with alias
 ===============
@@ -479,15 +520,232 @@ Directive with parameters
               (member_expression
                 (identifier)
                 (identifier)))
+            (structural_assignment
+              (identifier)
+              (nullish_coalescing_expression
+                (expression
+                  (call_expression
+                    (member_expression
+                      (identifier)
+                      (identifier))))
+                (coalescing_operator)
+                (expression
+                  (string))))))))
+    (end_tag
+      (tag_name))))
+
+============================================
+NgIf then with an alias and comma separators
+============================================
+
+<b *ngIf="c, then a as tpl, else b"></b>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_expression
+            (expression
+              (identifier))
+            (special_keyword)
             (identifier)
-            (nullish_coalescing_expression
-              (expression
+            (special_keyword)
+            alias: (identifier)
+            (special_keyword)
+            (identifier)))))
+    (end_tag
+      (tag_name))))
+
+===================================
+NgIf then and else with expressions
+===================================
+
+<b *ngIf="c; then templates.a; else templates.b"></b>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_expression
+            (expression
+              (identifier))
+            (special_keyword)
+            (expression
+              (member_expression
+                object: (identifier)
+                property: (identifier)))
+            (special_keyword)
+            (expression
+              (member_expression
+                object: (identifier)
+                property: (identifier)))))))
+    (end_tag
+      (tag_name))))
+
+===================================
+NgFor over a conditional expression
+===================================
+
+<li *ngFor="let item of condition ? a : b"></li>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_declaration
+            (special_keyword)
+            (structural_assignment
+              name: (identifier)
+              operator: (identifier)
+              value: (ternary_expression
+                condition: (expression
+                  (identifier))
+                (ternary_operator)
+                consequence: (expression
+                  (identifier))
+                (ternary_operator)
+                alternative: (expression
+                  (identifier))))))))
+    (end_tag
+      (tag_name))))
+
+==========================
+Empty structural directive
+==========================
+
+<b *ngIf=""></b>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier))))
+    (end_tag
+      (tag_name))))
+
+====================================================
+Keyed bindings with aliases and a trailing separator
+====================================================
+
+<b *foo="let a = b; of items as all; index as i;"></b>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_declaration
+            (special_keyword)
+            (structural_assignment
+              name: (identifier)
+              value: (expression
+                (identifier)))
+            (structural_assignment
+              name: (identifier)
+              value: (expression
+                (identifier))
+              (special_keyword)
+              alias: (identifier))
+            (structural_assignment
+              name: (identifier)
+              (special_keyword)
+              alias: (identifier))))))
+    (end_tag
+      (tag_name))))
+
+=========================================
+Keyed bindings after the first expression
+=========================================
+
+<div *foo="x; bar baz(1)"></div>
+<div *foo="x bar: 1, qux 2 as q; let y = z; key"></div>
+<b *ngIf="c; else b; then a"></b>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_expression
+            (expression
+              (identifier))
+            (structural_assignment
+              name: (identifier)
+              value: (expression
                 (call_expression
-                  (member_expression
-                    (identifier)
-                    (identifier))))
-              (coalescing_operator)
-              (expression
-                (string)))))))
+                  function: (identifier)
+                  arguments: (arguments
+                    (expression
+                      (number))))))))))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_expression
+            (expression
+              (identifier))
+            (structural_assignment
+              name: (identifier)
+              value: (expression
+                (number)))
+            (structural_assignment
+              name: (identifier)
+              value: (expression
+                (number))
+              (special_keyword)
+              alias: (identifier))
+            (structural_assignment
+              (special_keyword)
+              name: (identifier)
+              value: (expression
+                (identifier)))
+            (structural_assignment
+              name: (identifier))))))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name)
+      (attribute
+        (structural_directive
+          (identifier)
+          (structural_expression
+            (expression
+              (identifier))
+            (special_keyword)
+            (identifier)
+            (special_keyword)
+            (identifier)))))
     (end_tag
       (tag_name))))
