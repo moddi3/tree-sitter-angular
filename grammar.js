@@ -41,8 +41,24 @@ module.exports = grammar(HTML, {
       ),
 
     // ---------- Overrides ----------
-    attribute_name: (_) => /[^<>\*.\[\]\(\)"'=\s]+/,
+    attribute_name: (_) => /[^<>\*.\[\]\(\)"'=\s\/]+/,
     text: (_) => /[^<>@{}&\s]([^<>@{}&]*[^<>@{}&\s])?/,
+
+    start_tag: ($) => seq('<', alias($._start_tag_name, $.tag_name), repeat($._tag_member), '>'),
+    script_start_tag: ($) =>
+      seq('<', alias($._script_start_tag_name, $.tag_name), repeat($._tag_member), '>'),
+    style_start_tag: ($) =>
+      seq('<', alias($._style_start_tag_name, $.tag_name), repeat($._tag_member), '>'),
+    self_closing_tag: ($) =>
+      seq('<', alias($._start_tag_name, $.tag_name), repeat($._tag_member), '/>'),
+    _tag_member: ($) =>
+      choice($.attribute, alias($._tag_comment, $.comment), alias($._unnamed_attribute, $.attribute)),
+    // An `=` after a name continues that attribute, so the `=` of a nameless one ranks lower.
+    _unnamed_attribute: ($) =>
+      seq(alias(token(prec(-1, '=')), '='), choice($.attribute_value, $.quoted_attribute_value)),
+    attribute_value: (_) => /[^<>"'=\s\/]+/,
+    _tag_comment: (_) =>
+      token(prec(1, choice(seq('//', /[^\r\n]*/), seq('/*', /[^*]*\*+([^/*][^*]*\*+)*/, '/')))),
 
     // ----------- Statement block --------
     statement_block: ($) => prec.right(seq('{', repeat($._node), '}')),
