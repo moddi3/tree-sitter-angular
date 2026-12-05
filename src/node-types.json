@@ -3383,6 +3383,10 @@
           "named": true
         },
         {
+          "type": "comment",
+          "named": true
+        },
+        {
           "type": "tag_name",
           "named": true
         }
@@ -3446,6 +3450,10 @@
       "types": [
         {
           "type": "attribute",
+          "named": true
+        },
+        {
+          "type": "comment",
           "named": true
         },
         {
