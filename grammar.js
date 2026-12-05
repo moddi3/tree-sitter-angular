@@ -231,8 +231,8 @@ module.exports = grammar(HTML, {
       prec.left(
         seq(
           '(',
+          repeat(';'),
           field('declaration', $.for_declaration),
-          optional(field('reference', $.for_reference)),
           ')',
           field('body', $.statement_block),
         ),
@@ -247,14 +247,14 @@ module.exports = grammar(HTML, {
 
     for_declaration: ($) =>
       seq(
-        field('name', $.identifier),
-        alias('of', $.special_keyword),
-        field('value', $._any_expression),
+        $._for_of,
         optional(alias($._block_parameter_comment, $.comment)),
+        repeat(choice(';', field('reference', $.for_reference))),
         ';',
         alias('track', $.special_keyword),
         field('track', $._any_expression),
         optional(alias($._block_parameter_comment, $.comment)),
+        repeat(choice(';', field('reference', $.for_reference))),
       ),
 
     for_reference: ($) =>
@@ -262,7 +262,17 @@ module.exports = grammar(HTML, {
         ';',
         alias('let', $.special_keyword),
         field('alias', $.assignment_expression),
-        repeat(seq(choice(';', ','), field('alias', $.assignment_expression))),
+        repeat(seq(',', field('alias', $.assignment_expression))),
+      ),
+
+    _for_of: ($) =>
+      choice(
+        seq(
+          field('name', $.identifier),
+          alias('of', $.special_keyword),
+          field('value', $._any_expression),
+        ),
+        seq('(', $._for_of, ')'),
       ),
 
     // ---------- If Statement ----------
