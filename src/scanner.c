@@ -932,7 +932,8 @@ static bool scan_template_piece(Scanner *scanner, TSLexer *lexer, const bool *va
   lexer->result_symbol = verbatim ? RAW_TEMPLATE_CHARS : TEMPLATE_CHARS;
   lexer->mark_end(lexer);
   for (;;) {
-    if (lexer->eof(lexer)) {
+    // The expression lexer reads a NUL as the end of the input (scanTemplateLiteralPart).
+    if (lexer->eof(lexer) || lexer->lookahead == 0) {
       lexer->mark_end(lexer);
       literal = raw.literal;
       empty = empty && !dollar;
