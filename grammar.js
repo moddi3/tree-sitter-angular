@@ -691,7 +691,8 @@ module.exports = grammar(HTML, {
     // ---------- Bindings ----------
     property_binding: ($) =>
       seq('[', choice($.binding_name, $.class_binding), ']', $._binding_assignment),
-    event_binding: ($) => seq('(', $.binding_name, ')', $._binding_assignment),
+    event_binding: ($) =>
+      seq('(', alias($._event_name, $.binding_name), ')', $._binding_assignment),
     two_way_binding: ($) => seq('[(', $.binding_name, ')]', $._binding_assignment),
     animation_binding: ($) =>
       choice(
@@ -731,6 +732,19 @@ module.exports = grammar(HTML, {
         choice(
           field('property', alias($.binding_identifier, $.identifier)),
           field('unit', $.style_unit),
+        ),
+      ),
+
+    // The target is the text before the first colon, and the event name keeps any later colon
+    // (splitAtColon in parseEventListenerName, binding_parser.ts).
+    _event_name: ($) =>
+      choice(
+        $._binding_primitive,
+        seq(
+          optional(field('target', $._binding_primitive)),
+          ':',
+          optional($._binding_primitive),
+          repeat(seq(':', optional($._binding_primitive))),
         ),
       ),
 
