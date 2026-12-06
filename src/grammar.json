@@ -18,17 +18,16 @@
           "value": "<!"
         },
         {
-          "type": "ALIAS",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_doctype"
-          },
-          "named": false,
-          "value": "doctype"
-        },
-        {
-          "type": "PATTERN",
-          "value": "[^>]+"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "PATTERN",
+              "value": "[^>]+"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "STRING",
@@ -143,6 +142,10 @@
         {
           "type": "SYMBOL",
           "name": "processing_instruction"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "cdata"
         }
       ]
     },
@@ -583,6 +586,22 @@
     "text": {
       "type": "PATTERN",
       "value": "([^<@{}&\\s]|<([^a-zA-Z\\/!?<@{}&\\s]|\\s+[^<@{}&\\s]))(\\s*([^<@{}&\\s]|<([^a-zA-Z\\/!?<@{}&\\s]|\\s+[^<@{}&\\s])))*|&|@"
+    },
+    "cdata": {
+      "type": "TOKEN",
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "<![CDATA["
+          },
+          {
+            "type": "PATTERN",
+            "value": "([^\\]]|\\][^\\]]|\\]\\]+[^\\]>])*\\]\\]+>"
+          }
+        ]
+      }
     },
     "_tag_member": {
       "type": "CHOICE",

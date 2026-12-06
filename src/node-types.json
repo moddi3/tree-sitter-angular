@@ -1500,6 +1500,10 @@
           "named": true
         },
         {
+          "type": "cdata",
+          "named": true
+        },
+        {
           "type": "content_statement",
           "named": true
         },
@@ -1637,6 +1641,10 @@
       "types": [
         {
           "type": "boundary_statement",
+          "named": true
+        },
+        {
+          "type": "cdata",
           "named": true
         },
         {
@@ -2414,6 +2422,10 @@
       "types": [
         {
           "type": "boundary_statement",
+          "named": true
+        },
+        {
+          "type": "cdata",
           "named": true
         },
         {
@@ -3537,6 +3549,10 @@
       "types": [
         {
           "type": "boundary_statement",
+          "named": true
+        },
+        {
+          "type": "cdata",
           "named": true
         },
         {
@@ -4754,6 +4770,10 @@
     "named": false
   },
   {
+    "type": "cdata",
+    "named": true
+  },
+  {
     "type": "class_name",
     "named": true
   },
@@ -4768,10 +4788,6 @@
   {
     "type": "control_keyword",
     "named": true
-  },
-  {
-    "type": "doctype",
-    "named": false
   },
   {
     "type": "entity",

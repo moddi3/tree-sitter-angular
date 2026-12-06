@@ -436,10 +436,19 @@ module.exports = grammar(HTML, {
         alias($._escapable_raw_text, $.text),
         original,
         $.processing_instruction,
+        $.cdata,
       ),
 
     // Angular makes an entity only when `;` ends it (_consumeEntity), so `&amp` without one is text.
     entity: (_) => /&(#[xX][0-9a-fA-F]+|#[0-9][0-9a-fA-F]*|[A-Za-z][A-Za-z0-9]*);/,
+
+    // Angular reads `<!` followed by anything but `[` or `-` up to the first `>` as a doctype
+    // (tokenize and _consumeDocType in ml_parser/lexer.ts).
+    doctype: (_) => seq('<!', optional(/[^>]+/), '>'),
+
+    // Angular reads raw text from `<![CDATA[` up to the first `]]>` (_consumeCdata in
+    // ml_parser/lexer.ts) and makes a text node of it.
+    cdata: (_) => token(seq('<![CDATA[', /([^\]]|\][^\]]|\]\]+[^\]>])*\]\]+>/)),
 
     // ---------- Overrides ----------
     attribute_name: (_) => /[^<>\*\[\]\(\)"'=\/\t-\x20\xA0][^<>"'=\/\t-\x20\xA0]*/,
