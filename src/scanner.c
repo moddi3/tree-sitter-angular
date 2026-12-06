@@ -17,6 +17,7 @@ enum TokenType {
   INTERPOLATION_END,
   CONTROL_FLOW_START,
   EMPTY_QUOTED_STRING,
+  PROCESSING_INSTRUCTION,
 };
 
 typedef struct {
@@ -160,6 +161,45 @@ static bool scan_comment(TSLexer *lexer) {
     advance(lexer);
   }
   return false;
+}
+
+// After `<?`: Angular reads up to the first `?` or `>` outside quotes, where a backslash escapes the
+// next character, and a `?` must precede `>` (_consumeProcessingInstruction and
+// _attemptUntilIgnoreQuotes in ml_parser/lexer.ts). It takes a NUL character outside quotes for the
+// end of input, so the instruction ends after it and the rest is text.
+static bool scan_processing_instruction(TSLexer *lexer) {
+  advance(lexer);
+  while (!lexer->eof(lexer) && lexer->lookahead != '?' && lexer->lookahead != '>' &&
+         lexer->lookahead != 0) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '"' || c == '\'' || c == '`') {
+      while (!lexer->eof(lexer) && lexer->lookahead != c) {
+        if (lexer->lookahead == '\\') {
+          advance(lexer);
+        }
+        advance(lexer);
+      }
+      if (lexer->eof(lexer)) {
+        return false;
+      }
+      advance(lexer);
+    }
+  }
+  if (lexer->eof(lexer)) {
+    return false;
+  }
+  bool question = lexer->lookahead == '?';
+  advance(lexer);
+  if (question) {
+    if (lexer->lookahead != '>') {
+      return false;
+    }
+    advance(lexer);
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = PROCESSING_INSTRUCTION;
+  return true;
 }
 
 static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
@@ -329,8 +369,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       return scan_comment(lexer);
     }
 
-    if (valid_symbols[IMPLICIT_END_TAG]) {
-      return scan_implicit_end_tag(scanner, lexer);
+    if (valid_symbols[IMPLICIT_END_TAG] && scan_implicit_end_tag(scanner, lexer)) {
+      return true;
+    }
+
+    if (lexer->lookahead == '?' && valid_symbols[PROCESSING_INSTRUCTION]) {
+      return scan_processing_instruction(lexer);
     }
     break;
 
