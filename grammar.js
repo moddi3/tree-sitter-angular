@@ -227,6 +227,7 @@ module.exports = grammar(HTML, {
       $._single_quoted_value_text,
       $._unquoted_value_text,
       $._brace_before_entity,
+      $._escapable_raw_text,
     ]),
 
   rules: {
@@ -238,6 +239,7 @@ module.exports = grammar(HTML, {
         alias($._unclosed_interpolation, $.text),
         alias($._interpolation_text, $.text),
         prec(1, $._any_statement),
+        alias($._escapable_raw_text, $.text),
         original,
         $.processing_instruction,
       ),
