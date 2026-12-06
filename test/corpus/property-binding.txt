@@ -115,9 +115,8 @@ Subproperty
       (attribute
         (property_binding
           (binding_name
-            (member_expression
-              (identifier)
-              (identifier)))
+            (identifier)
+            (identifier))
           (expression
             (identifier)))))))
 
@@ -939,11 +938,9 @@ Style unit property
       (attribute
         (property_binding
           (binding_name
-            (member_expression
-              object: (member_expression
-                object: (identifier)
-                property: (identifier))
-              unit: (style_unit)))
+            (identifier)
+            (identifier)
+            unit: (style_unit))
           (expression
             (call_expression
               function: (identifier))))))))

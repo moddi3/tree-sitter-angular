@@ -27,7 +27,10 @@
   (#lua-match? @variable.member "#.*"))
 
 (binding_name
-  (identifier) @keyword)
+  [
+    (identifier)
+    (style_unit)
+  ] @keyword)
 
 (class_binding
   [
