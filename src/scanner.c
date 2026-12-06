@@ -21,6 +21,9 @@ enum TokenType {
 
 typedef struct {
   Array(Tag) tags;
+  // Whether the last token closed an element before a `<`. A start tag closes at most one element
+  // (_pushContainer in ml_parser/parser.ts), so the tag that follows closes no other.
+  bool closed_before_tag;
 } Scanner;
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
@@ -31,12 +34,14 @@ static inline void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
 
 static unsigned serialize(Scanner *scanner, char *buffer) {
   uint16_t tag_count =
-      scanner->tags.size > UINT16_MAX ? UINT16_MAX : scanner->tags.size;
+      scanner->tags.size > INT16_MAX ? INT16_MAX : scanner->tags.size;
   uint16_t serialized_tag_count = 0;
 
+  // The top bit of the tag count holds closed_before_tag.
+  uint16_t count_and_flag = tag_count | scanner->closed_before_tag << 15;
   unsigned size = sizeof(tag_count);
-  memcpy(&buffer[size], &tag_count, sizeof(tag_count));
-  size += sizeof(tag_count);
+  memcpy(&buffer[size], &count_and_flag, sizeof(count_and_flag));
+  size += sizeof(count_and_flag);
 
   for (; serialized_tag_count < tag_count; serialized_tag_count++) {
     Tag tag = scanner->tags.contents[serialized_tag_count];
@@ -76,6 +81,7 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
   }
 
   array_clear(&scanner->tags);
+  scanner->closed_before_tag = false;
 
   if (length > 0) {
     unsigned size = 0;
@@ -87,6 +93,8 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
 
     memcpy(&tag_count, &buffer[size], sizeof(tag_count));
     size += sizeof(tag_count);
+    scanner->closed_before_tag = tag_count >> 15;
+    tag_count &= INT16_MAX;
 
     array_reserve(&scanner->tags, tag_count);
 
@@ -223,7 +231,7 @@ static bool void_element_open(const Scanner *scanner) {
          !in_namespace(scanner, scanner->tags.size - 1);
 }
 
-static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
+static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_before_tag) {
   Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
 
   bool is_closing_tag = false;
@@ -260,11 +268,13 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
   } else if (
       parent &&
       (
-        !tag_can_contain(parent, &next_tag) ||
+        (!closed_before_tag && !tag_can_contain(parent, &next_tag) &&
+         !in_namespace(scanner, scanner->tags.size - 1)) ||
         ((parent->type == HTML || parent->type == HEAD || parent->type == BODY) && lexer->eof(lexer))
       )
   ) {
     pop_tag(scanner);
+    scanner->closed_before_tag = !lexer->eof(lexer);
     lexer->result_symbol = IMPLICIT_END_TAG;
     tag_free(&next_tag);
     return true;
@@ -332,20 +342,35 @@ static bool scan_self_closing_tag_delimiter(Scanner *scanner, TSLexer *lexer) {
 }
 
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
+  bool closed_before_tag = scanner->closed_before_tag;
+  scanner->closed_before_tag = false;
+
   if (valid_symbols[RAW_TEXT] && !valid_symbols[START_TAG_NAME] &&
       !valid_symbols[END_TAG_NAME]) {
     return scan_raw_text(scanner, lexer);
   }
 
   // Angular closes a void element before anything that follows its start tag (_closeVoidElement and
-  // isClosedByChild in ml_parser/parser.ts), except an ICU expansion, which it adds to the element.
+  // isClosedByChild in ml_parser/parser.ts), except an ICU expansion, which it adds to the element,
+  // and a doctype or a processing instruction, which its tree builder skips.
   if (valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[RAW_TEXT] && void_element_open(scanner)) {
     lexer->mark_end(lexer);
-    if (lexer->lookahead == '{') {
+    int32_t first = lexer->lookahead;
+    if (first == '{' || first == '<') {
       advance(lexer);
-      if (lexer->lookahead != '{') {
+      int32_t second = lexer->lookahead;
+      if ((first == '{' && second != '{') || (first == '<' && second == '?')) {
         return false;
       }
+      if (first == '<' && second == '!') {
+        advance(lexer);
+        if (lexer->lookahead != '-' && lexer->lookahead != '[') {
+          return false;
+        }
+      }
+      // A start tag, `<` and an ASCII letter (_consumeTagOpen in ml_parser/lexer.ts), closes the
+      // element as its parent.
+      scanner->closed_before_tag = first == '<' && (second | 0x20) >= 'a' && (second | 0x20) <= 'z';
     }
     pop_tag(scanner);
     lexer->result_symbol = IMPLICIT_END_TAG;
@@ -367,13 +392,13 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     }
 
     if (valid_symbols[IMPLICIT_END_TAG]) {
-      return scan_implicit_end_tag(scanner, lexer);
+      return scan_implicit_end_tag(scanner, lexer, closed_before_tag);
     }
     break;
 
   case '\0':
     if (valid_symbols[IMPLICIT_END_TAG]) {
-      return scan_implicit_end_tag(scanner, lexer);
+      return scan_implicit_end_tag(scanner, lexer, closed_before_tag);
     }
     break;
 
