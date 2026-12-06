@@ -111,7 +111,8 @@ module.exports = grammar(HTML, {
         alias($._control_flow_start, '@'),
         alias('default', $.control_keyword),
         choice(
-          seq(optional(seq('(', repeat(';'), ')')), field('body', $.statement_block)),
+          // A header without a body shares the next case's body (_consumeBlockStart in lexer.ts).
+          seq(optional(seq('(', repeat(';'), ')')), optional(field('body', $.statement_block))),
           seq(
             alias('never', $.special_keyword),
             optional(
