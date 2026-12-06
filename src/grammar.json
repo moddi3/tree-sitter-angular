@@ -12828,6 +12828,10 @@
     {
       "type": "PATTERN",
       "value": "[\\t-\\x20\\xA0]+"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_pending_end"
     }
   ],
   "conflicts": [
@@ -12993,6 +12997,10 @@
     {
       "type": "SYMBOL",
       "name": "_unbound_attribute_name"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_pending_end"
     }
   ],
   "inline": [],
