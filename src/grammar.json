@@ -21,8 +21,8 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "PATTERN",
-              "value": "[^>]+"
+              "type": "SYMBOL",
+              "name": "_declaration_text"
             },
             {
               "type": "BLANK"
@@ -487,22 +487,6 @@
     "text": {
       "type": "PATTERN",
       "value": "[^<>@{}&\\s]([^<>@{}&]*[^<>@{}&\\s])?"
-    },
-    "cdata": {
-      "type": "TOKEN",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "<![CDATA["
-          },
-          {
-            "type": "PATTERN",
-            "value": "([^\\]]|\\][^\\]]|\\]\\]+[^\\]>])*\\]\\]+>"
-          }
-        ]
-      }
     },
     "statement_block": {
       "type": "PREC_RIGHT",
@@ -4112,6 +4096,14 @@
     {
       "type": "SYMBOL",
       "name": "_empty_quoted_string"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "cdata"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_declaration_text"
     }
   ],
   "inline": [],

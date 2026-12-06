@@ -28,6 +28,8 @@ module.exports = grammar(HTML, {
       $._interpolation_end,
       $._control_flow_start,
       $._empty_quoted_string,
+      $.cdata,
+      $._declaration_text,
     ]),
 
   rules: {
@@ -42,12 +44,9 @@ module.exports = grammar(HTML, {
       ),
 
     // Angular reads `<!` followed by anything but `[` or `-` up to the first `>` as a doctype
-    // (tokenize and _consumeDocType in ml_parser/lexer.ts).
-    doctype: (_) => seq('<!', optional(/[^>]+/), '>'),
-
-    // Angular reads raw text from `<![CDATA[` up to the first `]]>` (_consumeCdata in
-    // ml_parser/lexer.ts) and makes a text node of it.
-    cdata: (_) => token(seq('<![CDATA[', /([^\]]|\][^\]]|\]\]+[^\]>])*\]\]+>/)),
+    // (tokenize and _consumeDocType in ml_parser/lexer.ts). The scanner reads the text, so that a
+    // NUL character in it is a character as in Angular, where the grammar's own lexer stops.
+    doctype: ($) => seq('<!', optional($._declaration_text), '>'),
 
     // ---------- Overrides ----------
     attribute_name: (_) => /[^<>\*.\[\]\(\)"'=\s]+/,
