@@ -119,6 +119,10 @@ typedef struct {
   // or '#', a decimal digit and hex digits, then ';'. Where Angular reads one without an error, it
   // makes an entity of it (_consumeEntity).
   bool entity;
+  // Where ';' doesn't end it: the letters and digits after the '&' and any '#' or "#x", as far as
+  // they fit. An attribute value's '&' that no ';' ends is text, and the template lexer goes back to
+  // read them after it (_consumeEntity).
+  char name[sizeof("DiacriticalGrave")];
 } Reference;
 
 // Reads a character reference after its '&': a name, or '#', an optional 'x' and digits, then ';'.
@@ -163,6 +167,7 @@ static Reference read_reference(TSLexer *lexer, bool in_interpolation) {
   }
   name[length] = '\0';
   if (lexer->lookahead != ';') {
+    memcpy(reference.name, name, length + 1);
     return reference;
   }
   consume(lexer);
