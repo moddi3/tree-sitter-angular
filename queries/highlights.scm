@@ -79,6 +79,7 @@
 [
   (control_keyword)
   (special_keyword)
+  (hydrate_keyword)
 ] @keyword
 
 ((control_keyword) @keyword.repeat
