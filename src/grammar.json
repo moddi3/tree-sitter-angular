@@ -2186,8 +2186,16 @@
           "value": ","
         },
         {
-          "type": "SYMBOL",
-          "name": "icu_clause"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "icu_clause"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "STRING",
@@ -2207,17 +2215,8 @@
       ]
     },
     "icu_clause": {
-      "type": "CHOICE",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "plural"
-        },
-        {
-          "type": "STRING",
-          "value": "select"
-        }
-      ]
+      "type": "PATTERN",
+      "value": "[^,{}\\s]([^,{}]*[^,{}\\s])?"
     },
     "icu_case": {
       "type": "SEQ",

@@ -552,13 +552,15 @@ module.exports = grammar(HTML, {
         '{',
         choice($._any_expression, $.concatenation_expression),
         ',',
-        $.icu_clause,
+        optional($.icu_clause),
         ',',
         repeat($.icu_case),
         '}',
       ),
 
-    icu_clause: () => choice('plural', 'select'),
+    // Angular reads the type as all the text up to the next comma (_consumeExpansionFormStart in
+    // lexer.ts), so selectordinal and any other word is a type. A brace ends the type here.
+    icu_clause: () => /[^,{}\s]([^,{}]*[^,{}\s])?/,
 
     icu_case: ($) => seq($.icu_category, '{', repeat($._node), '}'),
 
