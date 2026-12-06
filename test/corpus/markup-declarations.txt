@@ -74,3 +74,31 @@ A doctype may be empty
 (document
   (doctype)
   (doctype))
+
+==============================
+A doctype may start with space
+==============================
+
+<! -x>
+
+---
+
+(document
+  (doctype))
+
+===========================================================
+A doctype can't start with [ or -, so Angular rejects these
+===========================================================
+
+<![cdata[x]]>
+<!-x>
+
+---
+
+(document
+  (doctype
+    (ERROR
+      (identifier)))
+  (doctype
+    (ERROR
+      (identifier))))

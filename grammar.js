@@ -423,6 +423,8 @@ module.exports = grammar(HTML, {
       $._pending_end,
       $._icu_case_start,
       $._icu_case_end,
+      $.cdata,
+      $._declaration_text,
     ]),
 
   rules: {
@@ -446,12 +448,9 @@ module.exports = grammar(HTML, {
     entity: (_) => /&(#[xX][0-9a-fA-F]+|#[0-9][0-9a-fA-F]*|[A-Za-z][A-Za-z0-9]*);/,
 
     // Angular reads `<!` followed by anything but `[` or `-` up to the first `>` as a doctype
-    // (tokenize and _consumeDocType in ml_parser/lexer.ts).
-    doctype: (_) => seq('<!', optional(/[^>]+/), '>'),
-
-    // Angular reads raw text from `<![CDATA[` up to the first `]]>` (_consumeCdata in
-    // ml_parser/lexer.ts) and makes a text node of it.
-    cdata: (_) => token(seq('<![CDATA[', /([^\]]|\][^\]]|\]\]+[^\]>])*\]\]+>/)),
+    // (tokenize and _consumeDocType in ml_parser/lexer.ts). The scanner reads the text, so that a
+    // NUL character in it is a character as in Angular, where the grammar's own lexer stops.
+    doctype: ($) => seq('<!', optional($._declaration_text), '>'),
 
     // ---------- Overrides ----------
     attribute_name: (_) => /[^<>\*\[\]\(\)"'=\/\t-\x20\xA0][^<>"'=\/\t-\x20\xA0]*/,
