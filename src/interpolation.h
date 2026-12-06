@@ -353,7 +353,9 @@ static int32_t read_character(TemplateLexer *raw, Context context, TSLexer *lexe
   case RAW_CHECK:
     break;
   }
-  if (at_value_end(context, c)) {
+  // Angular's lexer reads a NUL as the end of the input (chars.$EOF), which ends text and the
+  // interpolation token in it. A value goes on after it.
+  if (at_value_end(context, c) || (context == IN_TEXT && c == '\0')) {
     return END_OF_TEXT;
   }
   return raw->interpolation ? read_interpolation_character(raw, context, lexer)
