@@ -630,15 +630,29 @@
     "named": true,
     "fields": {
       "target": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
+          {
+            "type": ".",
+            "named": false
+          },
           {
             "type": "identifier",
             "named": true
           },
           {
-            "type": "member_expression",
+            "type": "style_unit",
+            "named": true
+          }
+        ]
+      },
+      "unit": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "style_unit",
             "named": true
           }
         ]
@@ -650,10 +664,6 @@
       "types": [
         {
           "type": "identifier",
-          "named": true
-        },
-        {
-          "type": "member_expression",
           "named": true
         }
       ]
@@ -2786,20 +2796,10 @@
       },
       "property": {
         "multiple": false,
-        "required": false,
+        "required": true,
         "types": [
           {
             "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "unit": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "style_unit",
             "named": true
           }
         ]
