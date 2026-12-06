@@ -844,10 +844,15 @@ module.exports = grammar(HTML, {
 
     // ---------- Bindings ----------
     property_binding: ($) =>
-      seq('[', choice($.binding_name, $.class_binding), ']', $._binding_assignment),
+      seq(
+        '[',
+        choice($._property_name, $.class_binding, alias($._class_colon_name, $.binding_name)),
+        ']',
+        $._binding_assignment,
+      ),
     event_binding: ($) =>
       seq('(', alias($._event_name, $.binding_name), ')', $._binding_assignment),
-    two_way_binding: ($) => seq('[(', $.binding_name, ')]', $._binding_assignment),
+    two_way_binding: ($) => seq('[(', $._property_name, ')]', $._binding_assignment),
     animation_binding: ($) =>
       choice(
         seq(
@@ -873,21 +878,46 @@ module.exports = grammar(HTML, {
       ),
 
     binding_identifier: () => /[-_$\p{L}\p{M}\p{N}]+/,
-    binding_name: ($) => $._binding_primitive,
+    // The binding parser splits a name only at dots, so a colon stays in it, as in
+    // [attr.xlink:href] (createBoundElementProperty in binding_parser.ts).
+    binding_name: ($) =>
+      seq($._binding_primitive, repeat(seq(':', optional($._binding_primitive)))),
     // Every segment of a dotted name is a child of binding_name, so one query pattern selects each
     // segment of (keydown.control.alt.shift.enter) the same way.
     _binding_primitive: ($) =>
       seq(
         alias($.binding_identifier, $.identifier),
-        repeat(
-          seq(
-            alias($._binding_name_dot, '.'),
-            choice(alias($.binding_identifier, $.identifier), field('unit', $.style_unit)),
-          ),
-        ),
+        repeat(seq(alias($._binding_name_dot, '.'), alias($.binding_identifier, $.identifier))),
         // [title.] names the property `title.`.
         optional(alias($._binding_name_dot, '.')),
       ),
+    _property_name: ($) => choice($.binding_name, alias($._style_binding_name, $.binding_name)),
+    // In [class:x] the first part is class:x, so it is a property name and no class binding
+    // (createBoundElementProperty in binding_parser.ts).
+    _class_colon_name: ($) =>
+      seq(alias('class', $.identifier), repeat1(seq(':', optional($._binding_primitive)))),
+    // In style.<name>.<unit>, the second part is the property and the third its unit, whatever
+    // either is (createBoundElementProperty in binding_parser.ts).
+    _style_binding_name: ($) => {
+      const dot = alias($._binding_name_dot, '.');
+      const identifier = alias($.binding_identifier, $.identifier);
+      const property = alias($.style_unit, $.identifier);
+      const parts = repeat(seq(choice(dot, ':'), optional(identifier)));
+      return seq(
+        alias('style', $.identifier),
+        optional(
+          choice(
+            seq(':', optional(identifier), parts),
+            seq(
+              dot,
+              optional(property),
+              repeat(seq(':', optional(property))),
+              optional(seq(dot, optional(field('unit', $.style_unit)), parts)),
+            ),
+          ),
+        ),
+      );
+    },
 
     // The target is the text before the first colon, and the event name keeps any later colon
     // (splitAtColon in parseEventListenerName, binding_parser.ts).
@@ -1161,7 +1191,7 @@ module.exports = grammar(HTML, {
         ),
       ),
 
-    style_unit: () => choice('px', '%'),
+    style_unit: () => /[-_$%\p{L}\p{M}\p{N}]+/,
 
     // Bracket expression
     bracket_expression: ($) =>

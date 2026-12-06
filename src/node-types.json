@@ -579,15 +579,11 @@
           {
             "type": "identifier",
             "named": true
-          },
-          {
-            "type": "style_unit",
-            "named": true
           }
         ]
       },
       "unit": {
-        "multiple": true,
+        "multiple": false,
         "required": false,
         "types": [
           {
@@ -3313,11 +3309,6 @@
     }
   },
   {
-    "type": "style_unit",
-    "named": true,
-    "fields": {}
-  },
-  {
     "type": "switch_body",
     "named": true,
     "fields": {},
@@ -4006,10 +3997,6 @@
     "named": true
   },
   {
-    "type": "px",
-    "named": false
-  },
-  {
     "type": "raw_text",
     "named": true
   },
@@ -4031,6 +4018,10 @@
   },
   {
     "type": "special_keyword",
+    "named": true
+  },
+  {
+    "type": "style_unit",
     "named": true
   },
   {
