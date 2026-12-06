@@ -84,9 +84,10 @@ const spellingPattern = (text, raw) => {
 // The expression lexer skips any character up to a space and U+00A0 (scanToken in
 // packages/compiler/src/expression_parser/lexer.ts), so where Angular decodes references, a token
 // can follow whitespace that references write. Such whitespace, with any whitespace between, starts
-// the token, because the extras can't tell where Angular decodes references.
+// the token, because the extras can't tell where Angular decodes references. The same holds for
+// U+0000 to U+0008: the expression lexer skips them, but the template lexer doesn't.
 const WHITESPACE = String.fromCharCode(...Array.from({length: 33}, (_, code) => code), 0xa0);
-const WHITESPACE_PREFIX = `(${references(WHITESPACE)})([\\t-\\x20\\xA0]|${references(WHITESPACE)})*`;
+const WHITESPACE_PREFIX = `(${references(WHITESPACE)}|[\\x00-\\x08])([\\x00-\\x20\\xA0]|${references(WHITESPACE)})*`;
 
 // A token for every spelling of `text` after whitespace that references write.
 const prefixed = (text) => token(new RegExp(`${WHITESPACE_PREFIX}(${spellingPattern(text, true)})`));
@@ -153,6 +154,7 @@ const PUNCTUATION = /^[!-/:-@[-^`{-~]+$/;
 const decodeReferences = (angular) => {
   const {rules} = angular.grammar;
   const quotes = {_double_quote: '"', _single_quote: "'"};
+  const delimiters = {...quotes, _backtick: '`'};
   // What the copies read instead: the scanner decodes the characters of a template literal, an
   // escape and the pattern of a regular expression.
   const scanned = {
@@ -248,6 +250,18 @@ const decodeReferences = (angular) => {
         const pattern = {type: 'PATTERN', value: spellingPattern(string.value, false)};
         const spelled = {...rule, content: content.type === 'PREC' ? {...content, content: pattern} : pattern};
         return choice(rule, aliased ? spelled : alias(spelled, string.value));
+      }
+      case 'SEQ': {
+        // The quote or backtick that closes a string or a template literal follows characters that
+        // take any whitespace, so it has no whitespace prefix. A NUL inside one stays an error, as
+        // the expression lexer reads it as the end of the input (scanString, scanTemplateLiteralPart).
+        const members = rule.members.map((member) => decode(member, aliased));
+        const [first, last] = [rule.members[0], rule.members.at(-1)];
+        const text = first.type === 'SYMBOL' ? delimiters[first.name] : undefined;
+        if (text && rule.members.length > 2 && last.type === 'SYMBOL' && last.name === first.name) {
+          members[members.length - 1] = choice(last, alias(token(new RegExp(spellingPattern(text, false))), text));
+        }
+        return {...rule, members};
       }
       default:
         return {
@@ -868,7 +882,18 @@ module.exports = grammar(HTML, {
     _binding_comment: (_) => token(new RegExp(`(${WHITESPACE_PREFIX})?${spellingPattern('//', true)}[^"]*`)),
     _single_quoted_binding_comment: (_) =>
       token(new RegExp(`(${WHITESPACE_PREFIX})?${spellingPattern('//', true)}[^']*`)),
+    // A comment holds any character up to the value's closing quote. The generated lexer reads a
+    // NUL as the end of the input in a negated class such as [^"], so each NUL starts a token.
+    _double_quoted_comment: ($) => seq($._binding_comment, repeat($._binding_comment_nul)),
+    _single_quoted_comment: ($) => seq($._single_quoted_binding_comment, repeat($._single_quoted_binding_comment_nul)),
+    _binding_comment_nul: (_) => token.immediate(/[\x00-\x08][^"]*/),
+    _single_quoted_binding_comment_nul: (_) => token.immediate(/[\x00-\x08][^']*/),
     _whitespace_references: (_) => token(new RegExp(WHITESPACE_PREFIX)),
+    // The quote that ends a binding value or a structural directive after such whitespace. A quote
+    // of the value's own kind always ends it, so this wins over a string's opening quote after the
+    // same whitespace, which a keyed binding or a new action could start.
+    _spaced_double_quote: (_) => token(prec(1, new RegExp(`${WHITESPACE_PREFIX}"`))),
+    _spaced_single_quote: (_) => token(prec(1, new RegExp(`${WHITESPACE_PREFIX}'`))),
 
     // ---------- Property Binding ---------
     attribute: ($) =>
@@ -1024,7 +1049,10 @@ module.exports = grammar(HTML, {
         optional(
           choice(
             seq('=', alias($._empty_quoted_string, '""')),
-            ...[$._double_quote, $._single_quote].map((quote) =>
+            ...[
+              [$._double_quote, $._spaced_double_quote],
+              [$._single_quote, $._spaced_single_quote],
+            ].map(([quote, spaced_quote]) =>
               seq(
                 '=',
                 quote,
@@ -1035,8 +1063,7 @@ module.exports = grammar(HTML, {
                   ),
                   $._structural_colon,
                 ),
-                optional($._whitespace_references),
-                quote,
+                choice(quote, spaced_quote),
               ),
             ),
           ),
@@ -1169,17 +1196,16 @@ module.exports = grammar(HTML, {
         '=',
         seq('=', alias($._empty_quoted_string, '""')),
         ...[
-          [$._double_quoted_binding_start, '"', $._double_quote, $._binding_comment],
-          [$._single_quoted_binding_start, "'", $._single_quote, $._single_quoted_binding_comment],
-        ].map(([start, quote_text, quote, comment]) =>
+          [$._double_quoted_binding_start, '"', $._double_quote, $._double_quoted_comment, $._spaced_double_quote],
+          [$._single_quoted_binding_start, "'", $._single_quote, $._single_quoted_comment, $._spaced_single_quote],
+        ].map(([start, quote_text, quote, comment, spaced_quote]) =>
           seq(
             '=',
             alias(start, quote_text),
             optional($._any_expression),
             repeat(seq($._chain_separator, optional($._any_expression))),
-            optional($._whitespace_references),
             optional(alias(comment, $.comment)),
-            quote,
+            choice(quote, spaced_quote),
           ),
         ),
         // An unquoted value holds actions between `;` too, as in `(click)=a();b()`. Angular rejects
