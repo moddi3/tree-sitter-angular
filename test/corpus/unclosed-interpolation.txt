@@ -227,3 +227,54 @@ Interpolation without an end after a reference to a brace
         (tag_name)))
     (end_tag
       (tag_name))))
+
+=================================================================
+Text with a lone character before an interpolation without an end
+=================================================================
+
+<p>a & b {{ c</p>
+<p>a @ b {{ c</p>
+<p>a < {{ b</p>
+<p>&x {{ b</p>
+<p>< a {{ b</p>
+<p>a & b &lbrace;&lbrace; c</p>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (text)
+    (end_tag
+      (tag_name))))

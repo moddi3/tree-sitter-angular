@@ -33,6 +33,7 @@ enum TokenType {
   UNQUOTED_VALUE_TEXT,
   BRACE_BEFORE_ENTITY,
   ESCAPABLE_RAW_TEXT,
+  TEXT_RUN,
 };
 
 typedef struct {
@@ -572,36 +573,6 @@ static bool scan_unclosed_start_after_text(Scanner *scanner, TSLexer *lexer, Tem
   return true;
 }
 
-// Whether text starts at this character and no other token does.
-static bool starts_plain_text(int32_t c) {
-  return c != '<' && c != '{' && c != '}' && c != '&' && c != '@' && c != '\0';
-}
-
-// Text before a "{{" without an end. Other text is the grammar's own token, which ends at a
-// reference, so this text ends there too, unless the reference is a brace of the "{{".
-static bool scan_text_before_unclosed_start(Scanner *scanner, TSLexer *lexer,
-                                            const bool *valid_symbols) {
-  TemplateLexer raw = {0};
-  for (;;) {
-    TemplateLexer before = raw;
-    bool reference = lexer->lookahead == '&';
-    int32_t c = read_character(&raw, IN_TEXT, lexer);
-    if (c == '{' && may_be_brace(lexer)) {
-      reference = lexer->lookahead == '&';
-      c = read_character(&raw, IN_TEXT, lexer);
-      if (c == '{') {
-        return scan_unclosed_start_after_text(scanner, lexer, raw, before, valid_symbols);
-      }
-    }
-    if (c == END_OF_TEXT || (reference && c != '{')) {
-      return false;
-    }
-    if (!iswspace(c)) {
-      lexer->mark_end(lexer);
-    }
-  }
-}
-
 // A character of text outside an interpolation token, as read_character reads it, except that a NUL
 // character and a character reference end the text there, because the grammar makes them nodes of
 // their own. A reference to a brace that may start a "{{" is that brace.
@@ -1040,6 +1011,70 @@ static bool scan_attribute_value(Scanner *scanner, TSLexer *lexer, Context conte
   }
 }
 
+// After a `<` that starts no tag, marks the end after it. The text rule reads such a `<` only with
+// a text character after the whitespace that follows it, so returns whether none follows.
+static bool lone_less_than(TSLexer *lexer) {
+  lexer->mark_end(lexer);
+  while (iswspace(lexer->lookahead) || lexer->lookahead == 0xA0) {
+    advance(lexer);
+  }
+  int32_t c = lexer->lookahead;
+  return c == '\0' || c == '<' || c == '{' || c == '}' || c == '@' || c == '&';
+}
+
+// Angular reads a run of text up to a tag start, `{`, `}`, a block start, `@let`, a character
+// reference or the end as one text node (_isTextEnd and _consumeWithInterpolation in
+// ml_parser/lexer.ts). The text rule stops before every `@` and `&`, and before a lone `<`. So a run
+// that holds a lone `<`, `@` or `&` is this token, the whole run. A run without one is left to the
+// text rule. With `lone`, the caller has read a lone character at the start of the run.
+// A "{{" that the parser finds no end for, written with braces or references, does not end the
+// run: the run up to it becomes the start of the text node that holds the "{{" and the rest.
+static bool scan_text_run(Scanner *scanner, TSLexer *lexer, bool lone, const bool *valid_symbols) {
+  TemplateLexer raw = {0};
+  for (;;) {
+    TemplateLexer before = raw;
+    int32_t c = read_plain_text_character(&raw, lexer);
+    if (c == '{') {
+      if (read_character(&raw, IN_TEXT, lexer) == '{' &&
+          scan_unclosed_start_after_text(scanner, lexer, raw, before, valid_symbols)) {
+        return true;
+      }
+      break;
+    }
+    if (c == END_OF_TEXT) {
+      break;
+    }
+    if (c == '<') {
+      lone = lone_less_than(lexer) || lone;
+    } else if (c == '@' || c == '&') {
+      lone = true;
+      lexer->mark_end(lexer);
+    } else if (!iswspace(c) && c != 0xA0) {
+      lexer->mark_end(lexer);
+    }
+  }
+  if (!lone) {
+    return false;
+  }
+  lexer->result_symbol = TEXT_RUN;
+  return true;
+}
+
+// Text that starts with `&`. A `&` that starts no character reference starts a text run. A
+// reference is a token of its own, unless it is the first brace of a "{{".
+static bool scan_text_at_ampersand(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
+  advance(lexer);
+  Reference reference = read_reference(lexer, false);
+  if (!reference.terminated) {
+    lexer->mark_end(lexer);
+    return scan_text_run(scanner, lexer, true, valid_symbols);
+  }
+  TemplateLexer raw = {0};
+  return reference.character == '{' && valid_symbols[INTERPOLATION_START] &&
+         read_character(&raw, IN_TEXT, lexer) == '{' &&
+         scan_text_interpolation(scanner, lexer, raw, valid_symbols);
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   PendingText pending = scanner->text;
   if (pending.kind != AFTER_EXPRESSION) {
@@ -1101,11 +1136,6 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     return scan_reference_string(scanner, lexer, valid_symbols);
   }
 
-  if (valid_symbols[INTERPOLATION_START] && valid_symbols[UNCLOSED_INTERPOLATION_START] &&
-      !valid_symbols[RAW_TEXT] && starts_plain_text(lexer->lookahead)) {
-    return scan_text_before_unclosed_start(scanner, lexer, valid_symbols);
-  }
-
   if (valid_symbols[UNQUOTED_VALUE_START] && !valid_symbols[RAW_TEXT] &&
       !is_unquoted_value_end(lexer->lookahead)) {
     lexer->result_symbol = UNQUOTED_VALUE_START;
@@ -1127,6 +1157,13 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     return scan_quoted_binding_start(lexer, valid_symbols);
   }
 
+  // Text that starts with `<`, `@` or `&` comes through the switch.
+  if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT] && lexer->lookahead != '<' &&
+      lexer->lookahead != '@' && lexer->lookahead != '&' && lexer->lookahead != '\0' &&
+      lexer->lookahead != '{' && lexer->lookahead != '}') {
+    return scan_text_run(scanner, lexer, false, valid_symbols);
+  }
+
   switch (lexer->lookahead) {
   case '<':
     lexer->mark_end(lexer);
@@ -1141,6 +1178,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     if (lexer->lookahead == '!') {
       advance(lexer);
       return scan_comment(lexer);
+    }
+
+    if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT] &&
+        !((lexer->lookahead | 0x20) >= 'a' && (lexer->lookahead | 0x20) <= 'z') &&
+        lexer->lookahead != '/' && lexer->lookahead != '?') {
+      return scan_text_run(scanner, lexer, lone_less_than(lexer), valid_symbols);
     }
 
     if (valid_symbols[IMPLICIT_END_TAG]) {
@@ -1179,6 +1222,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     if (valid_symbols[INTERPOLATION_END]) {
       return scan_interpolation_end(scanner, lexer, pending);
     }
+    if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT]) {
+      return scan_text_at_ampersand(scanner, lexer, valid_symbols);
+    }
     if (valid_symbols[INTERPOLATION_START]) {
       return scan_text_interpolation_start(scanner, lexer, valid_symbols);
     }
@@ -1195,6 +1241,10 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       if (pending_text) {
         lexer->mark_end(lexer);
         return scan_pending_text(scanner, lexer, pending, valid_symbols, true);
+      }
+      if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT]) {
+        lexer->mark_end(lexer);
+        return scan_text_run(scanner, lexer, true, valid_symbols);
       }
       return false;
     }
