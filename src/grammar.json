@@ -68,6 +68,15 @@
           }
         },
         {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_escapable_raw_text"
+          },
+          "named": true,
+          "value": "text"
+        },
+        {
           "type": "CHOICE",
           "members": [
             {
@@ -4103,6 +4112,10 @@
     {
       "type": "SYMBOL",
       "name": "_empty_quoted_string"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_escapable_raw_text"
     },
     {
       "type": "SYMBOL",
