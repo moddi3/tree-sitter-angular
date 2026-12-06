@@ -722,35 +722,6 @@
         ]
       }
     },
-    "processing_instruction": {
-      "type": "TOKEN",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "<?"
-          },
-          {
-            "type": "PATTERN",
-            "value": "([^?>\"'`]|\"([^\"\\\\]|\\\\[\\s\\S])*\"|'([^'\\\\]|\\\\[\\s\\S])*'|`([^`\\\\]|\\\\[\\s\\S])*`)*"
-          },
-          {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "STRING",
-                "value": "?>"
-              },
-              {
-                "type": "STRING",
-                "value": ">"
-              }
-            ]
-          }
-        ]
-      }
-    },
     "_any_statement": {
       "type": "CHOICE",
       "members": [
@@ -13011,6 +12982,10 @@
     {
       "type": "SYMBOL",
       "name": "_declaration_text"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "processing_instruction"
     }
   ],
   "inline": [],

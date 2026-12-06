@@ -425,6 +425,7 @@ module.exports = grammar(HTML, {
       $._icu_case_end,
       $.cdata,
       $._declaration_text,
+      $.processing_instruction,
     ]),
 
   rules: {
@@ -481,11 +482,6 @@ module.exports = grammar(HTML, {
 
     // ----------- Statement block --------
     statement_block: ($) => prec.right(seq('{', repeat($._node), '}')),
-
-    // Angular reads `<?` up to the first `?` or `>` outside quotes, and that `?` must precede `>`
-    // (_consumeProcessingInstruction in ml_parser/lexer.ts).
-    processing_instruction: (_) =>
-      token(seq('<?', /([^?>"'`]|"([^"\\]|\\[\s\S])*"|'([^'\\]|\\[\s\S])*'|`([^`\\]|\\[\s\S])*`)*/, choice('?>', '>'))),
 
     // ---------- Statements ----------
     _any_statement: ($) =>

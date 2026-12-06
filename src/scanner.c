@@ -48,6 +48,7 @@ enum TokenType {
   ICU_CASE_END,
   CDATA,
   DECLARATION_TEXT,
+  PROCESSING_INSTRUCTION,
 };
 
 typedef struct {
@@ -372,6 +373,45 @@ static bool scan_declaration_text(TSLexer *lexer) {
   }
   lexer->result_symbol = DECLARATION_TEXT;
   return has_text;
+}
+
+// After `<?`: Angular reads up to the first `?` or `>` outside quotes, where a backslash escapes the
+// next character, and a `?` must precede `>` (_consumeProcessingInstruction and
+// _attemptUntilIgnoreQuotes in ml_parser/lexer.ts). It takes a NUL character outside quotes for the
+// end of input, so the instruction ends after it and the rest is text.
+static bool scan_processing_instruction(TSLexer *lexer) {
+  advance(lexer);
+  while (!lexer->eof(lexer) && lexer->lookahead != '?' && lexer->lookahead != '>' &&
+         lexer->lookahead != 0) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '"' || c == '\'' || c == '`') {
+      while (!lexer->eof(lexer) && lexer->lookahead != c) {
+        if (lexer->lookahead == '\\') {
+          advance(lexer);
+        }
+        advance(lexer);
+      }
+      if (lexer->eof(lexer)) {
+        return false;
+      }
+      advance(lexer);
+    }
+  }
+  if (lexer->eof(lexer)) {
+    return false;
+  }
+  bool question = lexer->lookahead == '?';
+  advance(lexer);
+  if (question) {
+    if (lexer->lookahead != '>') {
+      return false;
+    }
+    advance(lexer);
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = PROCESSING_INSTRUCTION;
+  return true;
 }
 
 static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
@@ -1602,7 +1642,10 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     if (first == '{' || first == '<') {
       advance(lexer);
       int32_t second = lexer->lookahead;
-      if ((first == '{' && second != '{') || (first == '<' && second == '?')) {
+      if (first == '<' && second == '?') {
+        return valid_symbols[PROCESSING_INSTRUCTION] && scan_processing_instruction(lexer);
+      }
+      if (first == '{' && second != '{') {
         return false;
       }
       if (first == '<' && second == '!') {
@@ -1706,6 +1749,10 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     if (lexer->lookahead == '!') {
       advance(lexer);
       return scan_markup_declaration(lexer, valid_symbols);
+    }
+
+    if (lexer->lookahead == '?' && valid_symbols[PROCESSING_INSTRUCTION]) {
+      return scan_processing_instruction(lexer);
     }
 
     if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT] &&
