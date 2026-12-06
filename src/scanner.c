@@ -43,6 +43,9 @@ typedef struct {
   // Bit i says whether the i-th string literal in single or double quotes that holds a '&' in the
   // open interpolation starts where Angular decodes no references (interpolation_closes).
   uint32_t literal_strings;
+  // Whether the last token closed an element before a `<`. A start tag closes at most one element
+  // (_pushContainer in ml_parser/parser.ts), so the tag that follows closes no other.
+  bool closed_before_tag;
 } Scanner;
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
@@ -57,9 +60,9 @@ static bool in_interpolation(Scanner *scanner) {
 
 // ---------- Serialized state ----------
 //
-// The pending text in two bytes, then a varint that holds the number of tags shifted left by two,
-// a bit for an open interpolation, whose tag is always the last one, and a bit for the
-// literal_strings that follow in four bytes. Then one record per tag from the bottom of the stack,
+// The pending text in two bytes, then a varint that holds the number of tags shifted left by three,
+// a bit for closed_before_tag, a bit for an open interpolation, whose tag is always the last one,
+// and a bit for the literal_strings that follow in four bytes. Then one record per tag from the bottom of the stack,
 // until the buffer is full:
 // - a tag type up to END_, other than CUSTOM, in one byte,
 // - CUSTOM, the name's length in a byte, or 0 and the length in two bytes, then the name,
@@ -107,7 +110,8 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
   uint16_t text = pack_text(scanner->text);
   bytes[0] = (unsigned char)text;
   bytes[1] = (unsigned char)(text >> 8);
-  unsigned size = write_varint(bytes, 2, tag_count << 2 | interpolation << 1 | literal_strings);
+  unsigned size = write_varint(bytes, 2, tag_count << 3 | scanner->closed_before_tag << 2 |
+                                             interpolation << 1 | literal_strings);
   if (literal_strings) {
     memcpy(&bytes[size], &scanner->literal_strings, sizeof(scanner->literal_strings));
     size += sizeof(scanner->literal_strings);
@@ -147,6 +151,7 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     tag_free(&scanner->tags.contents[i]);
   }
   array_clear(&scanner->tags);
+  scanner->closed_before_tag = false;
   scanner->text = (PendingText){0};
   scanner->literal_strings = 0;
   if (length == 0) {
@@ -162,7 +167,8 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     size += sizeof(scanner->literal_strings);
   }
   bool interpolation = header >> 1 & 1;
-  unsigned tag_count = header >> 2;
+  scanner->closed_before_tag = header >> 2 & 1;
+  unsigned tag_count = header >> 3;
   array_reserve(&scanner->tags, tag_count + interpolation);
 
   while (size < length) {
@@ -501,7 +507,7 @@ static bool void_element_open(const Scanner *scanner) {
          !in_namespace(scanner, scanner->tags.size - 1);
 }
 
-static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
+static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_before_tag) {
   // A tag in an ICU case closes no element outside it (_parseExpansionCase in ml_parser/parser.ts).
   Tag *parent = scanner->tags.size == 0 || array_back(&scanner->tags)->type == ICU_CASE
                     ? NULL
@@ -546,12 +552,14 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
   } else if (
       parent &&
       (
-        !tag_can_contain(parent, &next_tag) ||
+        (!closed_before_tag && !tag_can_contain(parent, &next_tag) &&
+         !in_namespace(scanner, scanner->tags.size - 1)) ||
         // Angular closes every open element at the end of the input.
         (parent->type != INTERPOLATION && lexer->eof(lexer))
       )
   ) {
     pop_tag(scanner);
+    scanner->closed_before_tag = !lexer->eof(lexer);
     lexer->result_symbol = IMPLICIT_END_TAG;
     tag_free(&next_tag);
     return true;
@@ -878,6 +886,9 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     scanner->text = (PendingText){0};
   }
 
+  bool closed_before_tag = scanner->closed_before_tag;
+  scanner->closed_before_tag = false;
+
   if (valid_symbols[RAW_TEXT] && !valid_symbols[START_TAG_NAME] &&
       !valid_symbols[END_TAG_NAME]) {
     return scan_raw_text(scanner, lexer);
@@ -905,14 +916,29 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
 
   bool after_whitespace = false;
   // Angular closes a void element before anything that follows its start tag (_closeVoidElement and
-  // isClosedByChild in ml_parser/parser.ts), except an ICU expansion, which it adds to the element.
+  // isClosedByChild in ml_parser/parser.ts), except an ICU expansion, which it adds to the element,
+  // and a doctype or a processing instruction, which its tree builder skips.
   if (valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[RAW_TEXT] && void_element_open(scanner)) {
     lexer->mark_end(lexer);
-    if (lexer->lookahead == '{') {
+    int32_t first = lexer->lookahead;
+    if (first == '{' || first == '<') {
       advance(lexer);
-      if (lexer->lookahead != '{') {
+      int32_t second = lexer->lookahead;
+      if (first == '<' && second == '?') {
+        return valid_symbols[PROCESSING_INSTRUCTION] && scan_processing_instruction(lexer);
+      }
+      if (first == '{' && second != '{') {
         return false;
       }
+      if (first == '<' && second == '!') {
+        advance(lexer);
+        if (lexer->lookahead != '-' && lexer->lookahead != '[') {
+          return false;
+        }
+      }
+      // A start tag, `<` and an ASCII letter (_consumeTagOpen in ml_parser/lexer.ts), closes the
+      // element as its parent.
+      scanner->closed_before_tag = first == '<' && (second | 0x20) >= 'a' && (second | 0x20) <= 'z';
     }
     pop_tag(scanner);
     lexer->result_symbol = IMPLICIT_END_TAG;
@@ -1010,7 +1036,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     }
 
     if (valid_symbols[IMPLICIT_END_TAG]) {
-      return scan_implicit_end_tag(scanner, lexer);
+      return scan_implicit_end_tag(scanner, lexer, closed_before_tag);
     }
     break;
 
@@ -1025,7 +1051,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       return true;
     }
     if (valid_symbols[IMPLICIT_END_TAG]) {
-      return scan_implicit_end_tag(scanner, lexer);
+      return scan_implicit_end_tag(scanner, lexer, closed_before_tag);
     }
     break;
 
