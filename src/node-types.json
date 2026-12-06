@@ -1809,6 +1809,16 @@
           }
         ]
       },
+      "reference": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "for_reference",
+            "named": true
+          }
+        ]
+      },
       "track": {
         "multiple": false,
         "required": true,
@@ -1955,16 +1965,6 @@
         "types": [
           {
             "type": "for_declaration",
-            "named": true
-          }
-        ]
-      },
-      "reference": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "for_reference",
             "named": true
           }
         ]
