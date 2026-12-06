@@ -3531,25 +3531,45 @@
     "named": true,
     "fields": {
       "alias": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
           {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
+            "type": "-",
+            "named": false
+          },
           {
             "type": "identifier",
             "named": true
           },
           {
             "type": "special_keyword",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": true,
+        "required": false,
+        "types": [
+          {
+            "type": "-",
+            "named": false
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "special_keyword",
+            "named": true
+          },
+          {
+            "type": "string",
             "named": true
           }
         ]
@@ -3569,9 +3589,13 @@
         ]
       },
       "value": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
+          {
+            "type": "-",
+            "named": false
+          },
           {
             "type": "arrow_function",
             "named": true
@@ -3598,6 +3622,14 @@
           },
           {
             "type": "nullish_coalescing_expression",
+            "named": true
+          },
+          {
+            "type": "special_keyword",
+            "named": true
+          },
+          {
+            "type": "string",
             "named": true
           },
           {
@@ -3673,21 +3705,23 @@
     "named": true,
     "fields": {
       "alias": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
+          {
+            "type": "-",
+            "named": false
+          },
           {
             "type": "identifier",
             "named": true
-          }
-        ]
-      },
-      "named": {
-        "multiple": false,
-        "required": false,
-        "types": [
+          },
           {
-            "type": "identifier",
+            "type": "special_keyword",
+            "named": true
+          },
+          {
+            "type": "string",
             "named": true
           }
         ]
@@ -3715,10 +3749,6 @@
         },
         {
           "type": "expression",
-          "named": true
-        },
-        {
-          "type": "identifier",
           "named": true
         },
         {
