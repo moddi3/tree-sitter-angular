@@ -856,23 +856,28 @@ static bool scan_pending_text(Scanner *scanner, TSLexer *lexer, PendingText pend
 }
 
 // The rest of a comment in an interpolation after its first '/': the second one, then everything up
-// to the "}}" where the parser ends the expression. A reference can write either '/'.
-static bool scan_interpolation_comment(TSLexer *lexer) {
-  TemplateLexer raw = {.interpolation = true};
+// to the "}}" where the parser ends the expression. A reference can write either '/' and either
+// brace, and decodes where the parser decodes, which takes the comment's start state from
+// literal_strings. The comment is the last piece, so the queue is empty after it.
+static bool scan_interpolation_comment(Scanner *scanner, TSLexer *lexer) {
+  TemplateLexer raw = {.interpolation = true, .literal = scanner->literal_strings & 1};
   if (lexer->eof(lexer) || decode_character(&raw, lexer) != '/') {
     return false;
   }
 
   lexer->result_symbol = INTERPOLATION_COMMENT;
+  // After a '}', the token's end stays before it.
+  bool brace = false;
   while (!lexer->eof(lexer)) {
-    if (lexer->lookahead != '}' && lexer->lookahead != '&') {
-      advance(lexer);
-      continue;
+    if (!brace) {
+      lexer->mark_end(lexer);
     }
-    lexer->mark_end(lexer);
-    if (read_closing_brace(lexer) && read_closing_brace(lexer)) {
+    bool closing = decode_character(&raw, lexer) == '}';
+    if (brace && closing) {
+      scanner->literal_strings = 0;
       return true;
     }
+    brace = closing;
   }
   return false;
 }
@@ -917,7 +922,7 @@ static bool scan_interpolation_close(Scanner *scanner, TSLexer *lexer, PendingTe
     return scan_interpolation_end(scanner, lexer, pending);
   }
   if (c == '/' && valid_symbols[INTERPOLATION_COMMENT] && !valid_symbols[INTERPOLATION_START]) {
-    return scan_interpolation_comment(lexer);
+    return scan_interpolation_comment(scanner, lexer);
   }
   return false;
 }

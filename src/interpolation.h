@@ -413,8 +413,10 @@ static bool expression_ends_with(ExpressionEnd *end, int32_t c) {
 // start before a string literal or template characters and run into them, as in
 // "{{ a && `b&grave;` }}". So interpolation_closes queues the start state of each piece, in order:
 // a string literal in single or double quotes that holds a '&', the characters of a template
-// literal between a backtick, "${" and "}" that hold a '&', and the pattern of a regular expression
-// that holds a '&', its closing '/' included. Bit i of the queue is the state of the i-th piece.
+// literal between a backtick, "${" and "}" that hold a '&', the pattern of a regular expression
+// that holds a '&', its closing '/' included, and last a comment whose characters or closing "}}"
+// hold a '&', as in "{{ a && b // &rcub;&rcub; }}", where the parser decodes only the second
+// reference. Bit i of the queue is the state of the i-th piece.
 
 #define MAX_QUEUED_PIECES 32
 #define MAX_SUBSTITUTION_DEPTH 8
@@ -705,6 +707,12 @@ static bool interpolation_closes(TemplateLexer *raw, Context context, TSLexer *l
                                  uint32_t *queue) {
   ExpressionEnd end = {0};
   Pieces pieces = {0};
+  // The state before the last character and whether a '&' started it, then the same for the
+  // comment, which starts at its first '/'.
+  bool previous_literal = false;
+  bool previous_ampersand = false;
+  bool comment_literal = false;
+  bool comment_ampersand = false;
   for (;;) {
     bool literal = raw->literal;
     bool at_ampersand = lexer->lookahead == '&';
@@ -713,7 +721,18 @@ static bool interpolation_closes(TemplateLexer *raw, Context context, TSLexer *l
       *queue = 0;
       return false;
     }
-    if (expression_ends_with(&end, c)) {
+    bool in_comment = end.comment;
+    bool ends = expression_ends_with(&end, c);
+    if (end.comment && !in_comment) {
+      comment_literal = previous_literal;
+      comment_ampersand = previous_ampersand;
+    }
+    comment_ampersand = comment_ampersand || (end.comment && at_ampersand);
+    if (ends) {
+      if (comment_ampersand && pieces.quote != -1) {
+        pieces.literal = comment_literal;
+        queue_piece(&pieces);
+      }
       *queue = pieces.queue;
       return true;
     }
@@ -721,6 +740,8 @@ static bool interpolation_closes(TemplateLexer *raw, Context context, TSLexer *l
     if (!end.comment) {
       pieces_step(&pieces, c, at_ampersand, literal, raw->literal);
     }
+    previous_literal = literal;
+    previous_ampersand = at_ampersand;
   }
 }
 
