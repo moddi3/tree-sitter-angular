@@ -322,6 +322,68 @@ static inline void tag_free(Tag *tag) {
   }
 }
 
+// A tag's name splits into a prefix and a local name at a `:` that follows a run of ASCII letters
+// and digits at its start. Any other name is all local name, so `app-demo:script` has no prefix
+// (_consumePrefixAndName and isPrefixEnd in ml_parser/lexer.ts). Only a custom tag can have one.
+static const char *prefix_colon(const Tag *tag) {
+  if (tag->type != CUSTOM) {
+    return NULL;
+  }
+  const char *name = tag->custom_tag_name.contents;
+  uint32_t i = 0;
+  while (i < tag->custom_tag_name.size &&
+         ((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z') ||
+          (name[i] >= '0' && name[i] <= '9'))) {
+    i++;
+  }
+  return i > 0 && i < tag->custom_tag_name.size && name[i] == ':' ? name + i : NULL;
+}
+
+// The local name of a custom tag, as a view into its name.
+static String local_name(const Tag *tag) {
+  const char *colon = prefix_colon(tag);
+  char *start = colon ? (char *)colon + 1 : tag->custom_tag_name.contents;
+  uint32_t size = tag->custom_tag_name.size - (uint32_t)(start - tag->custom_tag_name.contents);
+  return (String){.contents = start, .size = size, .capacity = size};
+}
+
+// The local name's tag type, which tag_type_for_name finds in any case.
+static TagType local_type(const Tag *tag) {
+  if (tag->type != CUSTOM) {
+    return tag->type;
+  }
+  String local = local_name(tag);
+  return tag_type_for_name(&local);
+}
+
+// The prefixes as written that make a title's content markup. Angular reads the content type from
+// the plain object {default: ESCAPABLE_RAW_TEXT, svg: PARSABLE_DATA} by the prefix, and the members
+// that object inherits from Object.prototype aren't raw text types either. A prefix of ASCII
+// letters and digits can name only these members (getContentType in ml_parser/html_tags.ts).
+static const char *const TITLE_MARKUP_PREFIXES[] = {
+    "svg",           "constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable",
+    "toLocaleString", "toString",   "valueOf",
+};
+
+// The tag type whose definition Angular's lexer reads an element's content by: the local name's,
+// with the prefix as written, so `<svg:style>` content is raw text, `<svg:title>` content is
+// markup and `<x:title>` content is escapable raw text (_consumeTagOpen in ml_parser/lexer.ts).
+static TagType tag_content_type(const Tag *tag) {
+  TagType type = local_type(tag);
+  const char *colon = prefix_colon(tag);
+  if (type != TITLE || !colon) {
+    return type;
+  }
+  size_t length = (size_t)(colon - tag->custom_tag_name.contents);
+  for (size_t i = 0; i < sizeof(TITLE_MARKUP_PREFIXES) / sizeof(TITLE_MARKUP_PREFIXES[0]); i++) {
+    if (strlen(TITLE_MARKUP_PREFIXES[i]) == length &&
+        memcmp(TITLE_MARKUP_PREFIXES[i], tag->custom_tag_name.contents, length) == 0) {
+      return CUSTOM;
+    }
+  }
+  return type;
+}
+
 static inline bool tag_is_void(const Tag *self) {
   return self->type < END_OF_VOID_TAGS;
 }
