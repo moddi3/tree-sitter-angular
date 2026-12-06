@@ -872,6 +872,23 @@
             "value": "assignment_expression"
           },
           {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_let_comment"
+                },
+                "named": true,
+                "value": "comment"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          },
+          {
             "type": "STRING",
             "value": ";"
           }
@@ -1056,6 +1073,23 @@
             }
           },
           {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_block_parameter_comment"
+                },
+                "named": true,
+                "value": "comment"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
+          },
+          {
             "type": "REPEAT",
             "content": {
               "type": "STRING",
@@ -1145,6 +1179,23 @@
             "type": "SYMBOL",
             "name": "_any_expression"
           }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "ALIAS",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_block_parameter_comment"
+              },
+              "named": true,
+              "value": "comment"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "REPEAT",
@@ -1266,12 +1317,8 @@
                           "type": "CHOICE",
                           "members": [
                             {
-                              "type": "FIELD",
-                              "name": "value",
-                              "content": {
-                                "type": "SYMBOL",
-                                "name": "_any_expression"
-                              }
+                              "type": "SYMBOL",
+                              "name": "_default_never_parameter"
                             },
                             {
                               "type": "BLANK"
@@ -1291,12 +1338,8 @@
                                 "type": "CHOICE",
                                 "members": [
                                   {
-                                    "type": "FIELD",
-                                    "name": "value",
-                                    "content": {
-                                      "type": "SYMBOL",
-                                      "name": "_any_expression"
-                                    }
+                                    "type": "SYMBOL",
+                                    "name": "_default_never_parameter"
                                   },
                                   {
                                     "type": "BLANK"
@@ -1324,6 +1367,50 @@
               ]
             }
           ]
+        }
+      ]
+    },
+    "_default_never_parameter": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "FIELD",
+              "name": "value",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_any_expression"
+              }
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "ALIAS",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "_block_parameter_comment"
+                  },
+                  "named": true,
+                  "value": "comment"
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_block_parameter_comment"
+          },
+          "named": true,
+          "value": "comment"
         }
       ]
     },
@@ -1795,6 +1882,23 @@
                         "type": "SYMBOL",
                         "name": "_any_expression"
                       }
+                    },
+                    {
+                      "type": "CHOICE",
+                      "members": [
+                        {
+                          "type": "ALIAS",
+                          "content": {
+                            "type": "SYMBOL",
+                            "name": "_block_parameter_comment"
+                          },
+                          "named": true,
+                          "value": "comment"
+                        },
+                        {
+                          "type": "BLANK"
+                        }
+                      ]
                     }
                   ]
                 },
@@ -2014,6 +2118,23 @@
                 "type": "SYMBOL",
                 "name": "_any_expression"
               }
+            },
+            {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "ALIAS",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "_block_parameter_comment"
+                  },
+                  "named": true,
+                  "value": "comment"
+                },
+                {
+                  "type": "BLANK"
+                }
+              ]
             }
           ]
         },
@@ -2714,6 +2835,20 @@
         "value": "([^;()'\"`\\\\]|\\\\[\\s\\S]|'([^'\\\\]|\\\\[\\s\\S])*'|\"([^\"\\\\]|\\\\[\\s\\S])*\"|`([^`\\\\]|\\\\[\\s\\S])*`)+"
       }
     },
+    "_let_comment": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "\\/\\/([^;'\"`]|'([^'\\\\]|\\\\[\\s\\S])*'|\"([^\"\\\\]|\\\\[\\s\\S])*\"|`([^`\\\\]|\\\\[\\s\\S])*`)*"
+      }
+    },
+    "_icu_comment": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PATTERN",
+        "value": "\\/\\/[^,]*"
+      }
+    },
     "icu_expression": {
       "type": "SEQ",
       "members": [
@@ -2724,6 +2859,23 @@
         {
           "type": "SYMBOL",
           "name": "_any_expression"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "ALIAS",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_icu_comment"
+              },
+              "named": true,
+              "value": "comment"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "STRING",

@@ -354,6 +354,16 @@ const BLOCK_PARAMETER_COMMENT_CHARACTER = [
   .map((pattern) => pattern.source)
   .join('|');
 
+// A character of a `@let` comment: anything but `;` or a quote, or a quoted string.
+const LET_COMMENT_CHARACTER = [
+  /[^;'"`]/,
+  /'([^'\\]|\\[\s\S])*'/,
+  /"([^"\\]|\\[\s\S])*"/,
+  /`([^`\\]|\\[\s\S])*`/,
+]
+  .map((pattern) => pattern.source)
+  .join('|');
+
 module.exports = grammar(HTML, {
   name: 'angular',
 
@@ -482,6 +492,7 @@ module.exports = grammar(HTML, {
           alias($._control_flow_start, '@'),
           alias('let', $.control_keyword),
           alias($._let_assignment, $.assignment_expression),
+          optional(alias($._let_comment, $.comment)),
           ';',
         ),
       ),
@@ -513,7 +524,15 @@ module.exports = grammar(HTML, {
 
     _switch_body_expression: ($) =>
       prec.left(
-        seq('(', repeat(';'), field('value', $._any_expression), repeat(';'), ')', field('body', $.switch_body)),
+        seq(
+          '(',
+          repeat(';'),
+          field('value', $._any_expression),
+          optional(alias($._block_parameter_comment, $.comment)),
+          repeat(';'),
+          ')',
+          field('body', $.switch_body),
+        ),
       ),
 
     switch_body: ($) =>
@@ -526,6 +545,7 @@ module.exports = grammar(HTML, {
         '(',
         repeat(';'),
         field('value', $._any_expression),
+        optional(alias($._block_parameter_comment, $.comment)),
         repeat(';'),
         ')',
         optional(field('body', $.statement_block)),
@@ -542,14 +562,20 @@ module.exports = grammar(HTML, {
             optional(
               seq(
                 '(',
-                optional(field('value', $._any_expression)),
-                repeat(seq(';', optional(field('value', $._any_expression)))),
+                optional($._default_never_parameter),
+                repeat(seq(';', optional($._default_never_parameter))),
                 ')',
               ),
             ),
             ';',
           ),
         ),
+      ),
+
+    _default_never_parameter: ($) =>
+      choice(
+        seq(field('value', $._any_expression), optional(alias($._block_parameter_comment, $.comment))),
+        alias($._block_parameter_comment, $.comment),
       ),
 
     // ---------- Defer Statement ----------
@@ -620,7 +646,11 @@ module.exports = grammar(HTML, {
             ),
           ),
           choice(
-            seq(alias('when', $.special_keyword), field('trigger', $._any_expression)),
+            seq(
+              alias('when', $.special_keyword),
+              field('trigger', $._any_expression),
+              optional(alias($._block_parameter_comment, $.comment)),
+            ),
             seq(
               alias('on', $.special_keyword),
               field('trigger', $._on_trigger),
@@ -657,7 +687,11 @@ module.exports = grammar(HTML, {
 
     _error_parameter: ($) =>
       choice(
-        seq(alias('when', $.special_keyword), field('condition', $._any_expression)),
+        seq(
+          alias('when', $.special_keyword),
+          field('condition', $._any_expression),
+          optional(alias($._block_parameter_comment, $.comment)),
+        ),
         seq(
           optional(alias('let', $.special_keyword)),
           field('alias', choice($.assignment_expression, $.identifier)),
@@ -787,11 +821,20 @@ module.exports = grammar(HTML, {
     _block_parameter_comment_text: (_) =>
       token.immediate(new RegExp(`(${BLOCK_PARAMETER_COMMENT_CHARACTER})+`)),
 
+    // A `@let` value ends at the first `;` outside quotes, where a backslash in quotes skips the
+    // character after it (_attemptUntilIgnoreQuotes in packages/compiler/src/ml_parser/lexer.ts),
+    // so a comment runs to that `;`.
+    _let_comment: (_) => token(new RegExp(`//(${LET_COMMENT_CHARACTER})*`)),
+    // The switch value of an ICU ends at the first `,` (_consumeExpansionFormStart), so a comment
+    // runs to that `,`.
+    _icu_comment: (_) => token(/\/\/[^,]*/),
+
     // -------- ICU expressions ---------
     icu_expression: ($) =>
       seq(
         '{',
         $._any_expression,
+        optional(alias($._icu_comment, $.comment)),
         ',',
         $.icu_clause,
         ',',
