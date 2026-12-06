@@ -1,0 +1,137 @@
+============================================================
+A style element in svg or math holds text and interpolations
+============================================================
+
+<svg><style>{{ themeCss }}</style><path /></svg>
+<math><style>{{a}}</style></math>
+<svg><STYLE>{{a}}</STYLE></svg>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (interpolation
+        (expression
+          (identifier)))
+      (end_tag
+        (tag_name)))
+    (element
+      (self_closing_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (interpolation
+        (expression
+          (identifier)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (interpolation
+        (expression
+          (identifier)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name))))
+
+======================================================================
+Markup, braces, blocks and references in an svg style element are text
+======================================================================
+
+<svg><style><b>x</b>{{a}}</style></svg>
+<svg><style>.a { fill: red } @media print { .b { fill: blue } }</style></svg>
+<svg><style>a &amp; b {{ c }}</style></svg>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (text)
+      (interpolation
+        (expression
+          (identifier)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (text)
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (text)
+      (interpolation
+        (expression
+          (identifier)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name))))
+
+===============================================================
+A style element in foreignObject or outside svg is a stylesheet
+===============================================================
+
+<svg><foreignObject><style>.a{}</style></foreignObject></svg>
+<style>{{a}}</style>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (style_element
+        (start_tag
+          (tag_name))
+        (raw_text)
+        (end_tag
+          (tag_name)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (style_element
+    (start_tag
+      (tag_name))
+    (raw_text)
+    (end_tag
+      (tag_name))))

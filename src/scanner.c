@@ -432,25 +432,32 @@ static bool reference_follows(TSLexer *lexer) {
   return length > 0 && lexer->lookahead == ';';
 }
 
+// A style element is a style_element with raw text only outside a namespace (see
+// scan_start_tag_name), so a style element here is one in svg or math. Angular reads its content
+// as raw text too (TagContentType.RAW_TEXT in ml_parser/html_tags.ts), but compiles it as an
+// element, so the template parser finds interpolations in that text.
 static bool in_escapable_raw_text(Scanner *scanner, const bool *valid_symbols) {
   if (!valid_symbols[ESCAPABLE_RAW_TEXT] || valid_symbols[RAW_TEXT] || scanner->tags.size == 0) {
     return false;
   }
   TagType type = array_back(&scanner->tags)->type;
-  return type == TEXTAREA || type == TITLE;
+  return type == TEXTAREA || type == TITLE || type == STYLE;
 }
 
 // Reads text up to the element's end tag, a `{{` or a `&`, or a `&` that starts no reference.
+// Raw text in a style element decodes no references, so a `&` there is text.
 // `has_text` says that the caller already consumed a character of it.
 static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, bool has_text) {
-  const char *name = array_back(&scanner->tags)->type == TEXTAREA ? "TEXTAREA" : "TITLE";
+  TagType type = array_back(&scanner->tags)->type;
+  const char *name = type == TEXTAREA ? "TEXTAREA" : type == TITLE ? "TITLE" : "STYLE";
+  bool decodes = type != STYLE;
   lexer->result_symbol = ESCAPABLE_RAW_TEXT;
-  if (!has_text && lexer->lookahead == '&') {
+  if (!has_text && decodes && lexer->lookahead == '&') {
     advance(lexer);
     lexer->mark_end(lexer);
     return !reference_follows(lexer);
   }
-  while (!lexer->eof(lexer) && lexer->lookahead != '&') {
+  while (!lexer->eof(lexer) && (!decodes || lexer->lookahead != '&')) {
     int32_t c = lexer->lookahead;
     advance(lexer);
     if ((c == '<' && raw_text_end_follows(lexer, name)) || (c == '{' && lexer->lookahead == '{')) {
@@ -584,7 +591,10 @@ static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
     lexer->result_symbol = SCRIPT_START_TAG_NAME;
     break;
   case STYLE:
-    lexer->result_symbol = STYLE_START_TAG_NAME;
+    // Angular compiles a style element as a stylesheet only when its name is `style` with no
+    // namespace (preparseElement in template_parser/template_preparser.ts).
+    lexer->result_symbol =
+        in_namespace(scanner, scanner->tags.size - 1) ? START_TAG_NAME : STYLE_START_TAG_NAME;
     break;
   default:
     lexer->result_symbol = START_TAG_NAME;
