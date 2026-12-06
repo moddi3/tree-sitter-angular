@@ -442,12 +442,12 @@ typedef struct {
 } TemplateSegment;
 
 static SegmentStep template_segment_step(TemplateSegment *segment, int32_t c, bool at_ampersand) {
+  // The backtick or "${" that ends the segment counts too: a reference there decodes only where the
+  // parser decodes.
+  segment->ampersand = segment->ampersand || at_ampersand;
   bool dollar = segment->dollar;
   segment->dollar = false;
-  segment->ampersand = segment->ampersand || (dollar && segment->dollar_ampersand);
   if (dollar && c == '{') {
-    // A reference in the "${" decodes only where the parser decodes, so it counts too.
-    segment->ampersand = segment->ampersand || at_ampersand;
     return SEGMENT_END_SUBSTITUTION;
   }
   if (segment->escaped) {
@@ -456,14 +456,12 @@ static SegmentStep template_segment_step(TemplateSegment *segment, int32_t c, bo
     return SEGMENT_END_BACKTICK;
   } else if (c == '\\') {
     segment->escaped = true;
-    segment->ampersand = segment->ampersand || at_ampersand;
     return SEGMENT_ESCAPE;
   } else if (c == '$') {
     segment->dollar = true;
     segment->dollar_ampersand = at_ampersand;
     return SEGMENT_DOLLAR;
   }
-  segment->ampersand = segment->ampersand || at_ampersand;
   return SEGMENT_CHARACTER;
 }
 

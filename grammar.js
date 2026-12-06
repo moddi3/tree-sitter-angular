@@ -255,11 +255,15 @@ const decodeReferences = (angular) => {
         // The quote or backtick that closes a string or a template literal follows characters that
         // take any whitespace, so it has no whitespace prefix. A NUL inside one stays an error, as
         // the expression lexer reads it as the end of the input (scanString, scanTemplateLiteralPart).
+        // The closing one may be the first of a choice, as in template_string, where the scanner
+        // reads a closing backtick that a reference writes.
         const members = rule.members.map((member) => decode(member, aliased));
         const [first, last] = [rule.members[0], rule.members.at(-1)];
         const text = first.type === 'SYMBOL' ? delimiters[first.name] : undefined;
-        if (text && rule.members.length > 2 && last.type === 'SYMBOL' && last.name === first.name) {
-          members[members.length - 1] = choice(last, alias(token(new RegExp(spellingPattern(text, false))), text));
+        const closing = last.type === 'CHOICE' ? last.members[0] : last;
+        if (text && rule.members.length > 2 && closing.type === 'SYMBOL' && closing.name === first.name) {
+          const spelled = choice(closing, alias(token(new RegExp(spellingPattern(text, false))), text));
+          members[members.length - 1] = last.type === 'CHOICE' ? choice(spelled, ...last.members.slice(1)) : spelled;
         }
         return {...rule, members};
       }
@@ -418,6 +422,7 @@ module.exports = grammar(HTML, {
       $._raw_template_chars,
       $._raw_escape,
       $._template_substitution_start,
+      $._reference_template_end,
       $._decoded_regular_expression_pattern,
       $._unbound_attribute_name,
       $._pending_end,
@@ -1806,7 +1811,9 @@ module.exports = grammar(HTML, {
     regular_expression_flags: () => token.immediate(/[dgimsuvy]+/),
 
     // The scanner reads template_chars and escapes up to a backtick or `${`. In the copy that
-    // decodes references (decodeReferences), references can write these too.
+    // decodes references (decodeReferences), references can write these too. A closing backtick
+    // that a reference writes comes from the scanner, which knows where the parser decodes it
+    // (scan_template_piece).
     template_string: ($) =>
       seq(
         $._backtick,
@@ -1817,7 +1824,7 @@ module.exports = grammar(HTML, {
             $.template_substitution,
           ),
         ),
-        $._backtick,
+        choice($._backtick, alias($._reference_template_end, '`')),
       ),
 
     // A `${` that a reference writes comes from the scanner, which reads the template literal's
