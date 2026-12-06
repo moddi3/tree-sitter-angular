@@ -33,6 +33,8 @@ enum TokenType {
   UNBOUND_ATTRIBUTE_NAME,
   ICU_CASE_START,
   ICU_CASE_END,
+  CDATA,
+  DECLARATION_TEXT,
 };
 
 typedef struct {
@@ -322,6 +324,52 @@ static bool raw_text_end_follows(TSLexer *lexer, const char *name) {
     advance(lexer);
   }
   return lexer->lookahead == '>';
+}
+
+// After `<!`: Angular reads `<!-` as a comment, `<![CDATA[` up to the first `]]>` as text, and
+// any other `<![` as an error (tokenize, _consumeComment and _consumeCdata in ml_parser/lexer.ts).
+// Its CDATA reader stops only at `]]>`, so a NUL character in CDATA is text.
+static bool scan_markup_declaration(TSLexer *lexer, const bool *valid_symbols) {
+  if (lexer->lookahead == '-') {
+    return scan_comment(lexer);
+  }
+  if (lexer->lookahead != '[' || !valid_symbols[CDATA]) {
+    return false;
+  }
+  advance(lexer);
+  for (const char *c = "CDATA["; *c; c++) {
+    if (lexer->lookahead != *c) {
+      return false;
+    }
+    advance(lexer);
+  }
+  unsigned brackets = 0;
+  while (!lexer->eof(lexer)) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '>' && brackets >= 2) {
+      lexer->mark_end(lexer);
+      lexer->result_symbol = CDATA;
+      return true;
+    }
+    brackets = c == ']' ? brackets + 1 : 0;
+  }
+  return false;
+}
+
+// The text of a doctype, after its `<!` and up to its `>`, which can't start with `[` or `-`. Angular
+// reads it up to the first `>` (_consumeDocType in ml_parser/lexer.ts), NUL characters included.
+static bool scan_declaration_text(TSLexer *lexer) {
+  if (lexer->lookahead == '[' || lexer->lookahead == '-') {
+    return false;
+  }
+  bool has_text = false;
+  while (!lexer->eof(lexer) && lexer->lookahead != '>') {
+    advance(lexer);
+    has_text = true;
+  }
+  lexer->result_symbol = DECLARATION_TEXT;
+  return has_text;
 }
 
 static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
@@ -835,6 +883,10 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     return scan_raw_text(scanner, lexer);
   }
 
+  if (valid_symbols[DECLARATION_TEXT] && !valid_symbols[START_TAG_NAME]) {
+    return scan_declaration_text(lexer);
+  }
+
   if (valid_symbols[UNQUOTED_VALUE_END] && !valid_symbols[RAW_TEXT] &&
       is_unquoted_value_end(lexer->lookahead)) {
     lexer->result_symbol = UNQUOTED_VALUE_END;
@@ -944,7 +996,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
 
     if (lexer->lookahead == '!') {
       advance(lexer);
-      return scan_comment(lexer);
+      return scan_markup_declaration(lexer, valid_symbols);
     }
 
     if (lexer->lookahead == '?' && valid_symbols[PROCESSING_INSTRUCTION]) {

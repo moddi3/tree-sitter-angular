@@ -18,17 +18,16 @@
           "value": "<!"
         },
         {
-          "type": "ALIAS",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_doctype"
-          },
-          "named": false,
-          "value": "doctype"
-        },
-        {
-          "type": "PATTERN",
-          "value": "[^>]+"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_declaration_text"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "STRING",
@@ -125,6 +124,10 @@
         {
           "type": "SYMBOL",
           "name": "processing_instruction"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "cdata"
         }
       ]
     },
@@ -6774,6 +6777,14 @@
     {
       "type": "SYMBOL",
       "name": "_icu_case_end"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "cdata"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_declaration_text"
     }
   ],
   "inline": [],
