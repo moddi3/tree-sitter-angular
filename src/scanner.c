@@ -380,22 +380,27 @@ static bool reference_follows(TSLexer *lexer) {
   return length > 0 && lexer->lookahead == ';';
 }
 
+// A style element is a style_element with raw text only outside a namespace (see
+// scan_start_tag_name), so a style element here is one in svg or math. Angular reads its content
+// as raw text too (TagContentType.RAW_TEXT in ml_parser/html_tags.ts), but compiles it as an
+// element, so the template parser finds interpolations in that text.
 static bool in_escapable_raw_text(Scanner *scanner, const bool *valid_symbols) {
   if (!valid_symbols[ESCAPABLE_RAW_TEXT] || valid_symbols[RAW_TEXT] || scanner->tags.size == 0) {
     return false;
   }
   TagType type = array_back(&scanner->tags)->type;
-  return type == TEXTAREA || type == TITLE;
+  return type == TEXTAREA || type == TITLE || type == STYLE;
 }
 
-// After a "{{" in textarea or title content: whether the parser finds the end of the interpolation
-// in the same piece, which ends before a `&` or after the reference that the `&` starts.
-static bool piece_interpolation_closes(TSLexer *lexer, const char *name) {
+// After a "{{" in textarea, title or svg style content: whether the parser finds the end of the
+// interpolation in the same piece, which ends before a `&` or after the reference that the `&`
+// starts. Raw text in a style element decodes no references, so there a `&` ends no piece.
+static bool piece_interpolation_closes(TSLexer *lexer, const char *name, bool decodes) {
   ExpressionEnd end = {0};
   while (!lexer->eof(lexer)) {
     int32_t c = lexer->lookahead;
     advance(lexer);
-    if (c == '&') {
+    if (c == '&' && decodes) {
       Reference reference = read_reference(lexer, false);
       return reference.terminated && expression_ends_with(&end, reference.character);
     }
@@ -409,15 +414,18 @@ static bool piece_interpolation_closes(TSLexer *lexer, const char *name) {
   return false;
 }
 
-// Reads text up to the element's end tag, a "{{" or a `&`, or a `&` that starts no reference. A
-// "{{" whose interpolation ends in its piece is INTERPOLATION_START. Any other "{{" is
+// Reads text up to the element's end tag, a "{{" or a `&`, or a `&` that starts no reference. Raw
+// text in a style element decodes no references, so a `&` there is text. A "{{" whose
+// interpolation ends in its piece is INTERPOLATION_START. Any other "{{" is
 // UNCLOSED_INTERPOLATION_START, with the text before it, and with `unclosed` the rest of its piece
 // is the INTERPOLATION_TEXT that follows.
 static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
                                     bool unclosed) {
-  const char *name = array_back(&scanner->tags)->type == TEXTAREA ? "TEXTAREA" : "TITLE";
+  TagType type = array_back(&scanner->tags)->type;
+  const char *name = type == TEXTAREA ? "TEXTAREA" : type == TITLE ? "TITLE" : "STYLE";
+  bool decodes = type != STYLE;
   lexer->result_symbol = ESCAPABLE_RAW_TEXT;
-  if (lexer->lookahead == '&') {
+  if (decodes && lexer->lookahead == '&') {
     advance(lexer);
     lexer->mark_end(lexer);
     return !reference_follows(lexer);
@@ -426,7 +434,7 @@ static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool
     lexer->result_symbol = INTERPOLATION_TEXT;
   }
   bool has_text = false;
-  while (!lexer->eof(lexer) && lexer->lookahead != '&') {
+  while (!lexer->eof(lexer) && (!decodes || lexer->lookahead != '&')) {
     int32_t c = lexer->lookahead;
     advance(lexer);
     if (c == '<' && raw_text_end_follows(lexer, name)) {
@@ -437,7 +445,7 @@ static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool
       if (!has_text) {
         lexer->mark_end(lexer);
       }
-      bool closes = piece_interpolation_closes(lexer, name);
+      bool closes = piece_interpolation_closes(lexer, name, decodes);
       TSSymbol symbol = closes ? INTERPOLATION_START : UNCLOSED_INTERPOLATION_START;
       if (has_text && (closes || !valid_symbols[symbol])) {
         return true;
@@ -583,7 +591,10 @@ static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
     lexer->result_symbol = SCRIPT_START_TAG_NAME;
     break;
   case STYLE:
-    lexer->result_symbol = STYLE_START_TAG_NAME;
+    // Angular compiles a style element as a stylesheet only when its name is `style` with no
+    // namespace (preparseElement in template_parser/template_preparser.ts).
+    lexer->result_symbol =
+        in_namespace(scanner, scanner->tags.size - 1) ? START_TAG_NAME : STYLE_START_TAG_NAME;
     break;
   default:
     lexer->result_symbol = START_TAG_NAME;
