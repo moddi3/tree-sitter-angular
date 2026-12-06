@@ -3581,7 +3581,17 @@
   {
     "type": "string",
     "named": true,
-    "fields": {}
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "escape_sequence",
+          "named": true
+        }
+      ]
+    }
   },
   {
     "type": "structural_assignment",
@@ -4025,11 +4035,6 @@
     }
   },
   {
-    "type": "template_chars",
-    "named": true,
-    "fields": {}
-  },
-  {
     "type": "template_string",
     "named": true,
     "fields": {},
@@ -4037,6 +4042,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "escape_sequence",
+          "named": true
+        },
         {
           "type": "template_chars",
           "named": true
@@ -4530,10 +4539,6 @@
     "named": false
   },
   {
-    "type": "$",
-    "named": false
-  },
-  {
     "type": "${",
     "named": false
   },
@@ -4754,6 +4759,10 @@
     "named": true
   },
   {
+    "type": "escape_sequence",
+    "named": true
+  },
+  {
     "type": "hydrate_keyword",
     "named": true
   },
@@ -4835,6 +4844,10 @@
   },
   {
     "type": "tag_name",
+    "named": true
+  },
+  {
+    "type": "template_chars",
     "named": true
   },
   {

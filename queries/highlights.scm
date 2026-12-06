@@ -151,6 +151,8 @@
 
 (template_chars) @string
 
+(escape_sequence) @string.escape
+
 [
   ";"
   "."

@@ -780,7 +780,8 @@ Escaped string expression
           (binding_name
             (identifier))
           (expression
-            (string)))))))
+            (string
+              (escape_sequence))))))))
 
 ================
 Object with shorthand properties

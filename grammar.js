@@ -46,30 +46,50 @@ const NAMED_REFERENCES = {
   // </character-references>
 };
 
+// The names that Angular's NAMED_ENTITIES map to whitespace that the expression lexer skips.
+const WHITESPACE_REFERENCES = {'\t': ['Tab'], '\n': ['NewLine'], '\u00a0': ['NonBreakingSpace', 'nbsp']};
+
 // A pattern for any character reference that Angular decodes to one of `chars`: a named one, or a
-// decimal or hex one with any number of leading zeros (_consumeEntity in Angular's ml_parser).
+// decimal or hex one with any number of leading zeros. After "&#" the template lexer reads hex
+// digits, and parseInt stops at the first one that is not decimal, so `&#39a;` is `'`
+// (_consumeEntity in Angular's ml_parser). An interpolation leaves `&#39a;` as written
+// (decodeEntity). The scanner reads strings and template literals there, and anywhere else the
+// written form is an error, which these patterns accept.
 const references = (chars) => {
   const codes = [...chars].map((c) => c.charCodeAt(0));
   const hex = codes.map((code) => code.toString(16).replace(/[a-f]/g, (d) => `[${d}${d.toUpperCase()}]`));
-  const names = [...chars].flatMap((c) => NAMED_REFERENCES[c] ?? []);
-  return [`&#0*(${codes.join('|')});`, `&#[xX]0*(${hex.join('|')});`, ...(names.length ? [`&(${names.join('|')});`] : [])].join('|');
+  const names = [...chars].flatMap((c) => NAMED_REFERENCES[c] ?? WHITESPACE_REFERENCES[c] ?? []);
+  return [
+    `&#0*(${codes.join('|')})([a-fA-F][0-9a-fA-F]*)?;`,
+    `&#[xX]0*(${hex.join('|')});`,
+    ...(names.length ? [`&(${names.join('|')});`] : []),
+  ].join('|');
 };
 
 const escape = (c) => c.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 
-// A token for every spelling of `text`, or with `raw` false, for the spellings that hold at least
+// A pattern for every spelling of `text`, or with `raw` false, for the spellings that hold at least
 // one reference: plain characters up to the first reference, then any spelling.
-const spellings = (text, raw) => {
+const spellingPattern = (text, raw) => {
   const chars = [...text];
   const any = (c) => `(${escape(c)}|${references(c)})`;
   if (raw) {
-    return token(new RegExp(chars.map(any).join('')));
+    return chars.map(any).join('');
   }
-  const pattern = chars.map((c, i) =>
-    chars.slice(0, i).map(escape).join('') + `(${references(c)})` + chars.slice(i + 1).map(any).join(''),
-  );
-  return token(new RegExp(pattern.join('|')));
+  return chars
+    .map((c, i) => chars.slice(0, i).map(escape).join('') + `(${references(c)})` + chars.slice(i + 1).map(any).join(''))
+    .join('|');
 };
+
+// The expression lexer skips any character up to a space and U+00A0 (scanToken in
+// packages/compiler/src/expression_parser/lexer.ts), so where Angular decodes references, a token
+// can follow whitespace that references write. Such whitespace, with any whitespace between, starts
+// the token, because the extras can't tell where Angular decodes references.
+const WHITESPACE = String.fromCharCode(...Array.from({length: 33}, (_, code) => code), 0xa0);
+const WHITESPACE_PREFIX = `(${references(WHITESPACE)})([\\t-\\x20\\xA0]|${references(WHITESPACE)})*`;
+
+// A token for every spelling of `text` after whitespace that references write.
+const prefixed = (text) => token(new RegExp(`${WHITESPACE_PREFIX}(${spellingPattern(text, true)})`));
 
 // The characters a class such as `a-zA-Z_\$` matches.
 const classChars = (body) => {
@@ -86,18 +106,23 @@ const classChars = (body) => {
   return chars;
 };
 
-// The pattern with each character class, escaped character and plain letter, digit or `_` also
-// matching a reference to the characters it matches. Negated classes stay as they are.
+// The pattern with each character class, escaped character and plain letter, digit, `_` or `-`
+// also matching a reference to the characters it matches. Negated classes and counts such as
+// `{4}` stay as they are.
 const decodePattern = (source) => {
   let decoded = '';
   for (let i = 0; i < source.length;) {
     let atom = source[i];
-    let chars = /[A-Za-z0-9_]/.test(atom) ? atom : '';
+    let chars = /[A-Za-z0-9_-]/.test(atom) ? atom : '';
+    const count = /^\{\d+(,\d*)?\}/.exec(source.slice(i));
     if (atom === '[') {
       let end = i + 1;
       while (source[end] !== ']') end += source[end] === '\\' ? 2 : 1;
       atom = source.slice(i, end + 1);
       chars = source[i + 1] === '^' ? '' : classChars(source.slice(i + 1, end));
+    } else if (count) {
+      atom = count[0];
+      chars = '';
     } else if (atom === '\\') {
       atom = source.slice(i, i + 2);
       chars = atom === '\\d' ? '0123456789' : /[A-Za-z]/.test(atom[1]) ? '' : atom[1];
@@ -113,55 +138,188 @@ const decodePattern = (source) => {
 // so their references get a token of their own.
 const SHARED = /[,()"']/;
 
-// Angular decodes references in text and attribute values before it lexes an expression, so each
-// token in a rule an expression reaches also matches its spellings with references. Punctuation
-// and string quotes keep the plain token's name, and so do keywords, whose spellings with references
-// win over an identifier of the same length. `${` stays plain, because template characters read
-// its `$`.
+// Printable ASCII other than letters, digits and `_`.
+const PUNCTUATION = /^[!-/:-@[-^`{-~]+$/;
+
+// Angular decodes references in text and attribute values before it lexes an expression, the `;`
+// between actions or the microsyntax of a structural directive. It reads block parameters, `@let`
+// values and the switch value of an ICU as written (_consumeBlockParameters,
+// _consumeLetDeclarationValue and _consumeExpansionFormStart in
+// packages/compiler/src/ml_parser/lexer.ts). So in the rules that interpolations and bindings
+// reach, each token also matches its spellings with references. A rule that a block, a `@let` or
+// an ICU also reaches keeps its raw form and gets a decoded copy, aliased to the same name.
+// Punctuation and string quotes keep the plain token's name, and so do keywords, whose spellings
+// with references win over an identifier of the same length.
 const decodeReferences = (angular) => {
   const {rules} = angular.grammar;
   const quotes = {_double_quote: '"', _single_quote: "'"};
-  const reached = new Set(['_backtick']);
+  // What the copies read instead: the scanner decodes the characters of a template literal, an
+  // escape and the pattern of a regular expression.
+  const scanned = {
+    _raw_template_chars: 'template_chars',
+    _raw_escape: '_escape',
+    regular_expression_pattern: '_decoded_regular_expression_pattern',
+  };
+  // Where the binding parser reads the decoded text: interpolations, binding values and
+  // structural directives.
+  const contexts = [
+    'interpolation',
+    '_binding_assignment',
+    'structural_directive',
+    '_unquoted_structural_directive',
+  ];
+  const roots = [
+    '_any_expression',
+    '_chain_separator',
+    '_structural_colon',
+    'structural_expression',
+    'structural_declaration',
+    '_unquoted_template_bindings',
+  ];
+
+  const symbols = (rule, found) => {
+    if (rule.type === 'SYMBOL') found.add(rule.name);
+    if (rule.content) symbols(rule.content, found);
+    (rule.members ?? []).forEach((member) => symbols(member, found));
+    return found;
+  };
+  // The rules that `names` reach, without passing through a context.
+  const closure = (names) => {
+    const found = new Set();
+    const visit = (name) => {
+      if (found.has(name) || !(name in rules) || name in quotes || contexts.includes(name)) return;
+      found.add(name);
+      symbols(rules[name], new Set()).forEach(visit);
+    };
+    names.forEach(visit);
+    return found;
+  };
+  const decoded = closure(roots);
+  const raw = closure(Object.keys(rules).filter((name) => !decoded.has(name)));
+  const shared = new Set([...decoded].filter((name) => raw.has(name)));
+
+  const reached = new Set();
+  const copies = new Map();
   const spell = (rule, text, aliased) => {
     const name = (spelled) => (aliased ? spelled : alias(spelled, text));
-    return SHARED.test(text) ? choice(rule, name(spellings(text, false))) : name(spellings(text, true));
+    // A keyword stays a keyword of the word token, and a shared token keeps its plain spelling.
+    if (/^[a-z]+$/.test(text) || SHARED.test(text)) {
+      return choice(rule, name(token(new RegExp(spellingPattern(text, false)))), name(prefixed(text)));
+    }
+    return name(token(new RegExp(`(${WHITESPACE_PREFIX})?(${spellingPattern(text, true)})`)));
+  };
+  // A reference to a rule from decoded code. `direct` means an alias already names it.
+  const symbol = (rule, aliased, direct) => {
+    const {name} = rule;
+    if (name in quotes) return spell(rule, quotes[name], aliased);
+    if (name in scanned) {
+      const target = {...rule, name: scanned[name]};
+      return direct || name.startsWith('_') ? target : {type: 'ALIAS', content: target, named: true, value: name};
+    }
+    if (shared.has(name)) {
+      const copy = {...rule, name: copyOf(name)};
+      return direct || name.startsWith('_') ? copy : {type: 'ALIAS', content: copy, named: true, value: name};
+    }
+    if (decoded.has(name)) reach(name);
+    return rule;
   };
   const decode = (rule, aliased = false) => {
     switch (rule.type) {
       case 'STRING':
-        if (/^[a-z]+$/.test(rule.value)) {
-          return choice(rule, aliased ? spellings(rule.value, false) : alias(spellings(rule.value, false), rule.value));
-        }
-        return /^[!-~]+$/.test(rule.value) && !/[A-Za-z0-9_$]/.test(rule.value) ? spell(rule, rule.value, aliased) : rule;
+        return /^[a-z]+$/.test(rule.value) || PUNCTUATION.test(rule.value) ? spell(rule, rule.value, aliased) : rule;
       case 'PATTERN':
-        return {...rule, value: decodePattern(rule.value)};
+        return {...rule, value: `(${WHITESPACE_PREFIX})?(${decodePattern(rule.value)})`};
       case 'SYMBOL':
-        if (rule.name in quotes) {
-          return spell(rule, quotes[rule.name], aliased);
+        return symbol(rule, aliased, false);
+      case 'ALIAS':
+        if (rule.content.type === 'SYMBOL') {
+          const content = symbol(rule.content, true, true);
+          return content.type === 'SYMBOL' && rule.named && content.name === rule.value ? content : {...rule, content};
         }
-        reach(rule.name);
-        return rule;
+        return {...rule, content: decode(rule.content, true)};
       case 'TOKEN':
-      case 'IMMEDIATE_TOKEN':
-        return rule;
-      default: {
-        const inner = aliased || rule.type === 'ALIAS';
+        return rule.content.type === 'PATTERN' ? {...rule, content: decode(rule.content)} : rule;
+      case 'IMMEDIATE_TOKEN': {
+        // No whitespace comes before an immediate token.
+        const {content} = rule;
+        if (content.type === 'PATTERN') return {...rule, content: {...content, value: decodePattern(content.value)}};
+        const string = content.type === 'PREC' ? content.content : content;
+        if (string.type !== 'STRING' || !PUNCTUATION.test(string.value)) return rule;
+        const pattern = {type: 'PATTERN', value: spellingPattern(string.value, false)};
+        const spelled = {...rule, content: content.type === 'PREC' ? {...content, content: pattern} : pattern};
+        return choice(rule, aliased ? spelled : alias(spelled, string.value));
+      }
+      default:
         return {
           ...rule,
-          ...(rule.content && {content: decode(rule.content, inner)}),
-          ...(rule.members && {members: rule.members.map((member) => decode(member, inner))}),
+          ...(rule.content && {content: decode(rule.content, aliased)}),
+          ...(rule.members && {members: rule.members.map((member) => decode(member, aliased))}),
         };
-      }
     }
   };
   const reach = (name) => {
-    if (!reached.has(name) && name in rules) {
+    if (!reached.has(name)) {
       reached.add(name);
       rules[name] = decode(rules[name]);
     }
   };
-  reach('_any_expression');
+  const copyOf = (name) => {
+    if (!copies.has(name)) {
+      const copy = `_decoded_${name}`;
+      if (copy in rules) throw new Error(`${copy} is already a rule`);
+      copies.set(name, copy);
+      rules[copy] = decode(rules[name]);
+    }
+    return copies.get(name);
+  };
+  // A context's own tokens stay raw. Only its references to the expression rules change.
+  const refer = (rule, direct = false) => {
+    if (rule.type === 'SYMBOL') return decoded.has(rule.name) ? symbol(rule, false, direct) : rule;
+    return {
+      ...rule,
+      ...(rule.content && {content: refer(rule.content, rule.type === 'ALIAS')}),
+      ...(rule.members && {members: rule.members.map((member) => refer(member))}),
+    };
+  };
+  contexts.forEach((name) => {
+    rules[name] = refer(rules[name]);
+  });
+  // A conflict between rules that have copies holds between the copies too.
+  const name = (member) => (typeof member === 'string' ? member : member.name);
+  angular.grammar.conflicts.forEach((conflict) => {
+    if (conflict.every((member) => decoded.has(name(member))) && conflict.some((member) => shared.has(name(member)))) {
+      const copy = conflict.map((member) => (shared.has(name(member)) ? copyOf(name(member)) : name(member)));
+      angular.grammar.conflicts.push(typeof conflict[0] === 'string' ? copy : copy.map((n) => ({type: 'SYMBOL', name: n})));
+    }
+  });
+  // Each copy follows its rule, so the copies' tokens keep the rules' order, which settles a tie
+  // between a keyword's spelling and an identifier of the same length.
+  const copied = new Map([...copies.values()].map((copy) => [copy, rules[copy]]));
+  const entries = Object.entries(rules).filter(([name]) => !copied.has(name));
+  Object.keys(rules).forEach((name) => delete rules[name]);
+  entries.forEach(([name, rule]) => {
+    rules[name] = rule;
+    if (copies.has(name)) rules[copies.get(name)] = copied.get(copies.get(name));
+  });
 };
+
+// The pattern of a regular expression, without the characters in `stop`. A line break doesn't end
+// it (scanRegex in packages/compiler/src/expression_parser/lexer.ts).
+const regexPattern = (stop) =>
+  token.immediate(
+    prec(
+      -1,
+      repeat1(
+        choice(
+          // A class: escaped characters and any character besides ']' or '\'.
+          seq('[', repeat(choice(/\\[\s\S]/, new RegExp(`[^\\]\\\\${stop}]`))), ']'),
+          /\\[\s\S]/,
+          // Any character besides '[', '\' or '/'.
+          new RegExp(`[^/\\\\\\[${stop}]`),
+        ),
+      ),
+    ),
+  );
 
 const PREC = {
   PIPE_ARGUMENT: -2,
@@ -216,8 +374,8 @@ module.exports = grammar(HTML, {
       $._interpolation_comment,
       $._interpolation_text,
       $._unclosed_interpolation_start,
-      $._reference_string,
-      $._reference_template_string,
+      $._reference_string_start,
+      $.template_chars,
       $._unquoted_value_start,
       $._unquoted_value_end,
       $._double_quoted_binding_start,
@@ -230,6 +388,13 @@ module.exports = grammar(HTML, {
       $._escapable_raw_text,
       $._text_run,
       $._after_nul,
+      $._reference_string_chars,
+      $._reference_string_end,
+      $._escape,
+      $._raw_template_chars,
+      $._raw_escape,
+      $._template_substitution_start,
+      $._decoded_regular_expression_pattern,
     ]),
 
   rules: {
@@ -645,6 +810,7 @@ module.exports = grammar(HTML, {
       seq(
         alias($._interpolation_start, '{{'),
         $._any_expression,
+        optional($._whitespace_references),
         optional(alias($._interpolation_comment, $.comment)),
         alias($._interpolation_end, '}}'),
       ),
@@ -654,8 +820,12 @@ module.exports = grammar(HTML, {
     _unclosed_interpolation: ($) =>
       prec.right(seq($._unclosed_interpolation_start, optional($._interpolation_text))),
 
-    _binding_comment: (_) => token(seq('//', /[^"]*/)),
-    _single_quoted_binding_comment: (_) => token(seq('//', /[^']*/)),
+    // A reference can write either '/' of a comment, and whitespace before a comment or the end of
+    // an expression (WHITESPACE_PREFIX). An unquoted value's end takes such whitespace itself.
+    _binding_comment: (_) => token(new RegExp(`(${WHITESPACE_PREFIX})?${spellingPattern('//', true)}[^"]*`)),
+    _single_quoted_binding_comment: (_) =>
+      token(new RegExp(`(${WHITESPACE_PREFIX})?${spellingPattern('//', true)}[^']*`)),
+    _whitespace_references: (_) => token(new RegExp(WHITESPACE_PREFIX)),
 
     // ---------- Property Binding ---------
     attribute: ($) =>
@@ -755,15 +925,23 @@ module.exports = grammar(HTML, {
                 '=',
                 quote,
                 choice(
-                  seq(optional(':'), choice($.structural_expression, $.structural_declaration)),
-                  ':',
+                  seq(
+                    optional($._structural_colon),
+                    choice($.structural_expression, $.structural_declaration),
+                  ),
+                  $._structural_colon,
                 ),
+                optional($._whitespace_references),
                 quote,
               ),
             ),
           ),
         ),
       ),
+
+    // Angular decodes the quoted value before parseTemplateBindings reads it, so a reference can
+    // write this `:` too.
+    _structural_colon: (_) => ':',
 
     // Follows parseTemplateBindings: the directive's own binding, then `let` declarations,
     // `key as alias` variables and keyed expressions. The directive's binding is an optional `:`, an
@@ -894,7 +1072,8 @@ module.exports = grammar(HTML, {
             '=',
             alias(start, quote_text),
             optional($._any_expression),
-            repeat(seq(';', optional($._any_expression))),
+            repeat(seq($._chain_separator, optional($._any_expression))),
+            optional($._whitespace_references),
             optional(alias(comment, $.comment)),
             quote,
           ),
@@ -905,10 +1084,12 @@ module.exports = grammar(HTML, {
           '=',
           $._unquoted_value_start,
           $._any_expression,
-          repeat(seq(';', optional($._any_expression))),
+          repeat(seq($._chain_separator, optional($._any_expression))),
           $._unquoted_value_end,
         ),
       ),
+    // parseChain reads the decoded value, so a reference can write the `;` between actions.
+    _chain_separator: (_) => ';',
 
     _unquoted_structural_directive: ($) =>
       seq(
@@ -1092,7 +1273,6 @@ module.exports = grammar(HTML, {
         $.number,
         $.string,
         $.template_string,
-        alias($._reference_template_string, $.template_string),
         $.regular_expression,
         $.object,
         $.array,
@@ -1253,7 +1433,6 @@ module.exports = grammar(HTML, {
         $.number,
         $.string,
         $.template_string,
-        alias($._reference_template_string, $.template_string),
         $.object,
         $.array,
         $.group,
@@ -1433,49 +1612,33 @@ module.exports = grammar(HTML, {
         optional(field('flags', $.regular_expression_flags)),
       ),
 
-    regular_expression_pattern: (_) =>
-      token.immediate(
-        prec(
-          -1,
-          repeat1(
-            choice(
-              seq(
-                '[',
-                repeat(
-                  choice(
-                    /\\./, // escaped character
-                    /[^\]\n\\]/, // any character besides ']', '\' or '\n'
-                  ),
-                ),
-                ']',
-              ),
-              /\\./, // escaped character
-              /[^/\\\[\n]/, // any character besides '[', '\', '/', '\n'
-            ),
-          ),
-        ),
-      ),
+    // Angular ends a block parameter and a `@let` value at a `;` outside quotes
+    // (_consumeBlockParameters and _attemptUntilIgnoreQuotes in packages/compiler/src/ml_parser/lexer.ts),
+    // and a regular expression doesn't count as quotes. The copy that decodes references reads
+    // the scanner's `_decoded_regular_expression_pattern` instead (decodeReferences).
+    regular_expression_pattern: () => regexPattern(';'),
 
     regular_expression_flags: () => token.immediate(/[dgimsuvy]+/),
 
+    // The scanner reads template_chars and escapes up to a backtick or `${`. In the copy that
+    // decodes references (decodeReferences), references can write these too.
     template_string: ($) =>
       seq(
         $._backtick,
         repeat(
           choice(
-            $.template_chars,
-            alias($._template_dollar, $.template_chars),
+            alias($._raw_template_chars, $.template_chars),
+            alias($._raw_escape, $.escape_sequence),
             $.template_substitution,
           ),
         ),
         $._backtick,
       ),
 
-    // A `$` that does not start `${` is a plain character.
-    template_chars: (_) => token.immediate(prec(1, /(?:[^$`\\]|\\.|\$[^{`\\$])+/)),
-    _template_dollar: (_) => token.immediate('$'),
-
-    template_substitution: ($) => seq('${', $._any_expression, '}'),
+    // A `${` that a reference writes comes from the scanner, which reads the template literal's
+    // characters around it (scan_template_piece).
+    template_substitution: ($) =>
+      seq(choice('${', alias($._template_substitution_start, '${')), $._any_expression, '}'),
 
     object: ($) =>
       seq(
@@ -1504,33 +1667,26 @@ module.exports = grammar(HTML, {
 
     identifier: () => /[a-zA-Z_\$][a-zA-Z0-9_\$]*/,
 
+    // A string in an interpolation that holds a '&' comes from the scanner piece by piece, because
+    // the parser may decode none of its references (interpolation.h). The scanner reads every
+    // escape, because in the copy that decodes references they can write its backslash, its `u`
+    // and its hex digits.
     string: ($) =>
       choice(
-        $._reference_string,
+        seq(
+          $._reference_string_start,
+          repeat(choice($._reference_string_chars, alias($._escape, $.escape_sequence))),
+          $._reference_string_end,
+        ),
         seq(
           $._double_quote,
-          repeat(choice(token.immediate(/[^"]/), $._escape_sequence)),
+          repeat(choice(token.immediate(/[^"\\]/), alias($._raw_escape, $.escape_sequence))),
           $._double_quote,
         ),
         seq(
           $._single_quote,
-          repeat(choice(token.immediate(/[^']/), $._escape_sequence)),
+          repeat(choice(token.immediate(/[^'\\]/), alias($._raw_escape, $.escape_sequence))),
           $._single_quote,
-        ),
-      ),
-
-    _escape_sequence: (_) =>
-      token.immediate(
-        seq(
-          '\\',
-          choice(
-            /[^xu0-7]/,
-            /[0-7]{1,3}/,
-            /x[0-9a-fA-F]{2}/,
-            /u[0-9a-fA-F]{4}/,
-            /u\{[0-9a-fA-F]+\}/,
-            /[\r?][\n\u2028\u2029]/,
-          ),
         ),
       ),
 
