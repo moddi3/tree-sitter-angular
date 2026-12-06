@@ -456,6 +456,34 @@ static void pop_tag(Scanner *scanner) {
   tag_free(&popped_tag);
 }
 
+static bool is_foreign_object(const Tag *tag) {
+  return tag->type == CUSTOM && tag->custom_tag_name.size == 13 &&
+         memcmp(tag->custom_tag_name.contents, "FOREIGNOBJECT", 13) == 0;
+}
+
+// Angular puts an element in a namespace when its name has a prefix, when it is svg, math or
+// foreignObject, or when its parent is in one and is not foreignObject (_getPrefix in
+// ml_parser/parser.ts). No HTML tag definition applies to an element in a namespace.
+static bool in_namespace(const Scanner *scanner, unsigned index) {
+  for (unsigned i = index + 1; i-- > 0;) {
+    const Tag *tag = &scanner->tags.contents[i];
+    if (i < index && is_foreign_object(tag)) {
+      return false;
+    }
+    if (tag->type == SVG || tag->type == MATH || is_foreign_object(tag) ||
+        (tag->type == CUSTOM && tag->custom_tag_name.size > 1 &&
+         memchr(tag->custom_tag_name.contents + 1, ':', tag->custom_tag_name.size - 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool void_element_open(const Scanner *scanner) {
+  return scanner->tags.size > 0 && tag_is_void(array_back(&scanner->tags)) &&
+         !in_namespace(scanner, scanner->tags.size - 1);
+}
+
 static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
   Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
 
@@ -463,12 +491,6 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
   if (lexer->lookahead == '/') {
     is_closing_tag = true;
     advance(lexer);
-  } else {
-    if (parent && tag_is_void(parent)) {
-      pop_tag(scanner);
-      lexer->result_symbol = IMPLICIT_END_TAG;
-      return true;
-    }
   }
 
   String tag_name = scan_tag_name(lexer);
@@ -1537,6 +1559,21 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   }
 
   bool after_whitespace = false;
+  // Angular closes a void element before anything that follows its start tag (_closeVoidElement and
+  // isClosedByChild in ml_parser/parser.ts), except an ICU expansion, which it adds to the element.
+  if (valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[RAW_TEXT] && void_element_open(scanner)) {
+    lexer->mark_end(lexer);
+    if (lexer->lookahead == '{') {
+      advance(lexer);
+      if (lexer->lookahead != '{') {
+        return false;
+      }
+    }
+    pop_tag(scanner);
+    lexer->result_symbol = IMPLICIT_END_TAG;
+    return true;
+  }
+
   // U+00A0 is whitespace in the extras too, so a token after it, such as the `@` of a block, still
   // comes from this scanner.
   while (iswspace(lexer->lookahead) || lexer->lookahead == 0xA0) {
