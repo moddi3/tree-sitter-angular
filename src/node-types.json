@@ -1152,6 +1152,10 @@
       "required": false,
       "types": [
         {
+          "type": "cdata",
+          "named": true
+        },
+        {
           "type": "defer_statement",
           "named": true
         },
@@ -1279,6 +1283,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "cdata",
+          "named": true
+        },
         {
           "type": "defer_statement",
           "named": true
@@ -1840,6 +1848,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "cdata",
+          "named": true
+        },
         {
           "type": "defer_statement",
           "named": true
@@ -2876,6 +2888,10 @@
       "required": false,
       "types": [
         {
+          "type": "cdata",
+          "named": true
+        },
+        {
           "type": "defer_statement",
           "named": true
         },
@@ -3745,6 +3761,10 @@
     "named": true
   },
   {
+    "type": "cdata",
+    "named": true
+  },
+  {
     "type": "class_name",
     "named": true
   },
@@ -3764,10 +3784,6 @@
   {
     "type": "control_keyword",
     "named": true
-  },
-  {
-    "type": "doctype",
-    "named": false
   },
   {
     "type": "entity",

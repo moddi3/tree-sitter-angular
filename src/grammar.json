@@ -18,17 +18,16 @@
           "value": "<!"
         },
         {
-          "type": "ALIAS",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_doctype"
-          },
-          "named": false,
-          "value": "doctype"
-        },
-        {
-          "type": "PATTERN",
-          "value": "[^>]+"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "PATTERN",
+              "value": "[^>]+"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "STRING",
@@ -99,6 +98,10 @@
               "name": "erroneous_end_tag"
             }
           ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "cdata"
         }
       ]
     },
@@ -484,6 +487,22 @@
     "text": {
       "type": "PATTERN",
       "value": "[^<>@{}&\\s]([^<>@{}&]*[^<>@{}&\\s])?"
+    },
+    "cdata": {
+      "type": "TOKEN",
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "STRING",
+            "value": "<![CDATA["
+          },
+          {
+            "type": "PATTERN",
+            "value": "([^\\]]|\\][^\\]]|\\]\\]+[^\\]>])*\\]\\]+>"
+          }
+        ]
+      }
     },
     "statement_block": {
       "type": "PREC_RIGHT",
