@@ -162,7 +162,8 @@ String literals that character references delimit
       (tag_name))
     (interpolation
       (expression
-        (template_string)))
+        (template_string
+          (template_chars))))
     (end_tag
       (tag_name)))
   (element
