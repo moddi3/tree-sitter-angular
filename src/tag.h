@@ -263,11 +263,11 @@ const TagMapEntry TAG_TYPES_BY_TAG_NAME[] = {
     {"CUSTOM", CUSTOM},
 };
 
-static const TagType TAG_TYPES_NOT_ALLOWED_IN_PARAGRAPHS[] = {
-    ADDRESS,  ARTICLE,    ASIDE,  BLOCKQUOTE, DETAILS, DIV, DL,
-    FIELDSET, FIGCAPTION, FIGURE, FOOTER,     FORM,    H1,  H2,
-    H3,       H4,         H5,     H6,         HEADER,  HR,  MAIN,
-    NAV,      OL,         P,      PRE,        SECTION,
+// The children that close an open p element (closedByChildren in ml_parser/html_tags.ts).
+static const TagType TAG_TYPES_THAT_CLOSE_PARAGRAPHS[] = {
+    ADDRESS, ARTICLE, ASIDE,  BLOCKQUOTE, DIV,     DL,   FIELDSET, FOOTER,  FORM,
+    H1,      H2,      H3,     H4,         H5,      H6,   HEADER,   HGROUP,  HR,
+    MAIN,    NAV,     OL,     P,          PRE,     SECTION, TABLE, UL,
 };
 
 static TagType tag_type_for_name(const String *tag_name) {
@@ -333,15 +333,34 @@ static bool tag_eq(const Tag *self, const Tag *other) {
   return true;
 }
 
+// Whether an open element stays open when a child starts in it: Angular closes it when its tag
+// definition lists the child in closedByChildren (getHtmlTagDefinition in ml_parser/html_tags.ts).
 static bool tag_can_contain(Tag *self, const Tag *other) {
   TagType child = other->type;
 
-  if (child == INTERPOLATION) {
-    // can be contained in any tag
-    return true;
-  }
-
   switch (self->type) {
+  case P:
+    for (size_t i = 0; i < sizeof(TAG_TYPES_THAT_CLOSE_PARAGRAPHS) / sizeof(TagType); i++) {
+      if (child == TAG_TYPES_THAT_CLOSE_PARAGRAPHS[i]) {
+        return false;
+      }
+    }
+    return true;
+
+  case THEAD:
+  case TBODY:
+    return child != TBODY && child != TFOOT;
+
+  case TFOOT:
+    return child != TBODY;
+
+  case TR:
+    return child != TR;
+
+  case TD:
+  case TH:
+    return child != TD && child != TH;
+
   case LI:
     return child != LI;
 
@@ -349,31 +368,19 @@ static bool tag_can_contain(Tag *self, const Tag *other) {
   case DD:
     return child != DT && child != DD;
 
-  case P:
-    for (int i = 0; i < 26; i++) {
-      if (child == TAG_TYPES_NOT_ALLOWED_IN_PARAGRAPHS[i]) {
-        return false;
-      }
-    }
-    return true;
-
-  case COLGROUP:
-    return child == COL;
-
   case RB:
   case RT:
   case RP:
-    return child != RB && child != RT && child != RP;
+    return child != RB && child != RT && child != RTC && child != RP;
+
+  case RTC:
+    return child != RB && child != RTC && child != RP;
 
   case OPTGROUP:
     return child != OPTGROUP;
 
-  case TR:
-    return child != TR;
-
-  case TD:
-  case TH:
-    return child != TD && child != TH && child != TR;
+  case OPTION:
+    return child != OPTION && child != OPTGROUP;
 
   default:
     return true;
