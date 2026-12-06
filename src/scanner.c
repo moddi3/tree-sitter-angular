@@ -32,6 +32,7 @@ enum TokenType {
   SINGLE_QUOTED_VALUE_TEXT,
   UNQUOTED_VALUE_TEXT,
   BRACE_BEFORE_ENTITY,
+  ESCAPABLE_RAW_TEXT,
 };
 
 typedef struct {
@@ -242,32 +243,167 @@ static bool scan_comment(TSLexer *lexer) {
   return false;
 }
 
+// Angular's chars.isWhitespace: tab through space, and no-break space.
+static inline bool is_end_tag_space(int32_t c) { return (c >= '\t' && c <= ' ') || c == 0xA0; }
+
+// After `<`, Angular ends raw text only at `/`, optional whitespace, the element's own name in any
+// ASCII case, optional whitespace and `>` (_consumeRawTextWithTagClose in ml_parser/lexer.ts).
+static bool raw_text_end_follows(TSLexer *lexer, const char *name) {
+  if (lexer->lookahead != '/') {
+    return false;
+  }
+  advance(lexer);
+  while (is_end_tag_space(lexer->lookahead)) {
+    advance(lexer);
+  }
+  for (const char *n = name; *n; n++) {
+    int32_t c = lexer->lookahead;
+    if ((c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c) != *n) {
+      return false;
+    }
+    advance(lexer);
+  }
+  while (is_end_tag_space(lexer->lookahead)) {
+    advance(lexer);
+  }
+  return lexer->lookahead == '>';
+}
+
 static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
   if (scanner->tags.size == 0) {
     return false;
   }
 
-  lexer->mark_end(lexer);
+  const char *name = array_back(&scanner->tags)->type == SCRIPT ? "SCRIPT" : "STYLE";
 
-  const char *end_delimiter = array_back(&scanner->tags)->type == SCRIPT ? "</SCRIPT" : "</STYLE";
-
-  unsigned delimiter_index = 0;
-  while (lexer->lookahead) {
-    if (towupper(lexer->lookahead) == end_delimiter[delimiter_index]) {
-      delimiter_index++;
-      if (delimiter_index == strlen(end_delimiter)) {
-        break;
-      }
-      advance(lexer);
-    } else {
-      delimiter_index = 0;
-      advance(lexer);
+  while (!lexer->eof(lexer)) {
+    if (lexer->lookahead == '<') {
       lexer->mark_end(lexer);
+      advance(lexer);
+      if (raw_text_end_follows(lexer, name)) {
+        lexer->result_symbol = RAW_TEXT;
+        return true;
+      }
+    } else {
+      advance(lexer);
     }
   }
 
+  lexer->mark_end(lexer);
   lexer->result_symbol = RAW_TEXT;
   return true;
+}
+
+// Angular reads textarea and title content as escapable raw text: only the element's end tag
+// ends it, character references are decoded, and the template parser then finds interpolations
+// in it (TagContentType.ESCAPABLE_RAW_TEXT and _consumeRawText in ml_parser/lexer.ts). This
+// token stops before an end tag, a `{{` or a `&`. The lexer ends its token at every `&`, and a `&`
+// that starts no reference that ends in `;` is a token of its own (_consumeEntity). The parser joins
+// no two of these tokens (_consumeText in ml_parser/parser.ts), so such a `&` is a text node.
+static bool reference_follows(TSLexer *lexer) {
+  bool numeric = lexer->lookahead == '#';
+  if (numeric) {
+    advance(lexer);
+    if (lexer->lookahead == 'x' || lexer->lookahead == 'X') {
+      advance(lexer);
+    }
+  } else if (!((lexer->lookahead | 0x20) >= 'a' && (lexer->lookahead | 0x20) <= 'z')) {
+    return false;
+  }
+  unsigned length = 0;
+  for (;; length++) {
+    int32_t c = lexer->lookahead;
+    bool hex = (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'f');
+    bool letter = (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
+    if (!(numeric ? hex : hex || letter)) {
+      break;
+    }
+    advance(lexer);
+  }
+  return length > 0 && lexer->lookahead == ';';
+}
+
+static bool in_escapable_raw_text(Scanner *scanner, const bool *valid_symbols) {
+  if (!valid_symbols[ESCAPABLE_RAW_TEXT] || valid_symbols[RAW_TEXT] || scanner->tags.size == 0) {
+    return false;
+  }
+  TagType type = array_back(&scanner->tags)->type;
+  return type == TEXTAREA || type == TITLE;
+}
+
+// After a "{{" in textarea or title content: whether the parser finds the end of the interpolation
+// in the same piece, which ends before a `&` or after the reference that the `&` starts.
+static bool piece_interpolation_closes(TSLexer *lexer, const char *name) {
+  ExpressionEnd end = {0};
+  while (!lexer->eof(lexer)) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '&') {
+      Reference reference = read_reference(lexer, false);
+      return reference.terminated && expression_ends_with(&end, reference.character);
+    }
+    if (c == '<' && raw_text_end_follows(lexer, name)) {
+      return false;
+    }
+    if (expression_ends_with(&end, c)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Reads text up to the element's end tag, a "{{" or a `&`, or a `&` that starts no reference. A
+// "{{" whose interpolation ends in its piece is INTERPOLATION_START. Any other "{{" is
+// UNCLOSED_INTERPOLATION_START, with the text before it, and with `unclosed` the rest of its piece
+// is the INTERPOLATION_TEXT that follows.
+static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
+                                    bool unclosed) {
+  const char *name = array_back(&scanner->tags)->type == TEXTAREA ? "TEXTAREA" : "TITLE";
+  lexer->result_symbol = ESCAPABLE_RAW_TEXT;
+  if (lexer->lookahead == '&') {
+    advance(lexer);
+    lexer->mark_end(lexer);
+    return !reference_follows(lexer);
+  }
+  if (unclosed) {
+    lexer->result_symbol = INTERPOLATION_TEXT;
+  }
+  bool has_text = false;
+  while (!lexer->eof(lexer) && lexer->lookahead != '&') {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '<' && raw_text_end_follows(lexer, name)) {
+      break;
+    }
+    if (c == '{' && lexer->lookahead == '{' && !unclosed) {
+      advance(lexer);
+      if (!has_text) {
+        lexer->mark_end(lexer);
+      }
+      bool closes = piece_interpolation_closes(lexer, name);
+      TSSymbol symbol = closes ? INTERPOLATION_START : UNCLOSED_INTERPOLATION_START;
+      if (has_text && (closes || !valid_symbols[symbol])) {
+        return true;
+      }
+      if (!valid_symbols[symbol]) {
+        return false;
+      }
+      if (closes) {
+        Tag tag = (Tag){INTERPOLATION, {0}};
+        array_push(&scanner->tags, tag);
+        scanner->literal_strings = 0;
+      } else {
+        scanner->text = (PendingText){AFTER_UNCLOSED_START, {0}};
+      }
+      lexer->result_symbol = symbol;
+      return true;
+    }
+    if (!iswspace(c)) {
+      has_text = true;
+      lexer->mark_end(lexer);
+    }
+  }
+  return has_text;
 }
 
 static void pop_tag(Scanner *scanner) {
@@ -944,6 +1080,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
        lexer->lookahead == '<' || lexer->lookahead == '=')) {
     lexer->result_symbol = EMPTY_ATTRIBUTE_VALUE;
     return true;
+  }
+
+  if (in_escapable_raw_text(scanner, valid_symbols)) {
+    return scan_escapable_raw_text(scanner, lexer, valid_symbols,
+                                   pending.kind == AFTER_UNCLOSED_START &&
+                                       valid_symbols[INTERPOLATION_TEXT]);
   }
 
   bool pending_text =
