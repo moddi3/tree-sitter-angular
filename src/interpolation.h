@@ -412,9 +412,9 @@ static bool expression_ends_with(ExpressionEnd *end, int32_t c) {
 // follow, it decodes nothing up to the next ';' (decode_character's `literal`). Such a span can
 // start before a string literal or template characters and run into them, as in
 // "{{ a && `b&grave;` }}". So interpolation_closes queues the start state of each piece, in order:
-// a string literal in single or double quotes that holds a '&', and the characters of a template
-// literal between a backtick, "${" and "}" that hold a '&'. Bit i of the queue is the state of the
-// i-th piece.
+// a string literal in single or double quotes that holds a '&', the characters of a template
+// literal between a backtick, "${" and "}" that hold a '&', and the pattern of a regular expression
+// that holds a '&', its closing '/' included. Bit i of the queue is the state of the i-th piece.
 
 #define MAX_QUEUED_PIECES 32
 #define MAX_SUBSTITUTION_DEPTH 8
@@ -595,7 +595,7 @@ typedef struct {
   // In a character class of the regular expression.
   bool in_class;
   CodeTokens code;
-  // Whether the open string literal holds a '&'.
+  // Whether the open string literal or regular expression holds a '&'.
   bool ampersand;
   // The start state of the open piece.
   bool literal;
@@ -646,6 +646,7 @@ static void pieces_step(Pieces *pieces, int32_t c, bool at_ampersand, bool liter
     }
   } else if (pieces->quote == '/') {
     // scanRegex, with the flags after it as a word.
+    pieces->ampersand = pieces->ampersand || at_ampersand;
     if (pieces->escaped) {
       pieces->escaped = false;
     } else if (c == '\\') {
@@ -653,6 +654,9 @@ static void pieces_step(Pieces *pieces, int32_t c, bool at_ampersand, bool liter
     } else if (c == '[' || c == ']') {
       pieces->in_class = c == '[';
     } else if (c == '/' && !pieces->in_class) {
+      if (pieces->ampersand) {
+        queue_piece(pieces);
+      }
       pieces->quote = 0;
       start_word(&pieces->code, false);
     }
@@ -670,9 +674,12 @@ static void pieces_step(Pieces *pieces, int32_t c, bool at_ampersand, bool liter
     }
   } else if (pieces->quote == 0) {
     if (code_step(&pieces->code, c)) {
+      // The pattern starts after the '/'.
       pieces->quote = '/';
       pieces->escaped = false;
       pieces->in_class = false;
+      pieces->ampersand = false;
+      pieces->literal = literal_after;
     } else if (c == '"' || c == '\'') {
       pieces->quote = c;
       pieces->escaped = false;
