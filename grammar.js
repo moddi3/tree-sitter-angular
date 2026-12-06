@@ -28,6 +28,8 @@ module.exports = grammar(HTML, {
       $._interpolation_end,
       $._control_flow_start,
       $._empty_quoted_string,
+      $._icu_case_start,
+      $._icu_case_end,
     ]),
 
   rules: {
@@ -359,7 +361,15 @@ module.exports = grammar(HTML, {
 
     icu_clause: () => choice('plural', 'select'),
 
-    icu_case: ($) => seq($.icu_category, '{', repeat1($._node), '}'),
+    // Angular builds the nodes of each case with a new tree builder (_parseExpansionCase in
+    // ml_parser/parser.ts), so the scanner marks where a case starts and ends.
+    icu_case: ($) =>
+      seq(
+        $.icu_category,
+        alias($._icu_case_start, '{'),
+        repeat1($._node),
+        alias($._icu_case_end, '}'),
+      ),
 
     icu_category: () => /[^{}]+/i,
 

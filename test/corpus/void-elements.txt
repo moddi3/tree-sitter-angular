@@ -219,3 +219,114 @@ Elements inside foreignObject are HTML elements again
         (tag_name)))
     (end_tag
       (tag_name))))
+
+==================================================================
+A prefixed foreignObject holds HTML elements, so its br is void
+==================================================================
+
+<svg><svg:foreignObject><br>a</svg:foreignObject></svg>
+<svg><x:foreignObject><br>a</x:foreignObject></svg>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name)))
+      (text)
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name)))
+      (text)
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name))))
+
+==================================================================
+Only foreignObject in that case stops the svg namespace
+==================================================================
+
+<svg><foreignobject><br>a</br></foreignobject></svg>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (text)
+        (end_tag
+          (tag_name)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name))))
+
+==================================================================
+An element at the top of an ICU case in svg is an HTML element
+==================================================================
+
+<svg>{count, plural, other {<img><rect />}}<circle /></svg>
+<math>{n, plural, other {<br>a}}</math>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (icu_expression
+      (expression
+        (identifier))
+      (icu_clause)
+      (icu_case
+        (icu_category)
+        (element
+          (start_tag
+            (tag_name)))
+        (element
+          (self_closing_tag
+            (tag_name)))))
+    (element
+      (self_closing_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (icu_expression
+      (expression
+        (identifier))
+      (icu_clause)
+      (icu_case
+        (icu_category)
+        (element
+          (start_tag
+            (tag_name)))
+        (text)))
+    (end_tag
+      (tag_name))))

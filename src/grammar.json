@@ -1982,7 +1982,12 @@
           "name": "icu_category"
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_icu_case_start"
+          },
+          "named": false,
           "value": "{"
         },
         {
@@ -1993,7 +1998,12 @@
           }
         },
         {
-          "type": "STRING",
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_icu_case_end"
+          },
+          "named": false,
           "value": "}"
         }
       ]
@@ -4093,6 +4103,14 @@
     {
       "type": "SYMBOL",
       "name": "_empty_quoted_string"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_icu_case_start"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_icu_case_end"
     }
   ],
   "inline": [],
