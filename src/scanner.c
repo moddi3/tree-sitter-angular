@@ -50,6 +50,10 @@ enum TokenType {
   CDATA,
   DECLARATION_TEXT,
   PROCESSING_INSTRUCTION,
+  RAW_INTERPOLATION_START,
+  RAW_REGULAR_EXPRESSION_PATTERN,
+  RAW_EXPRESSION_SPACE,
+  RAW_EMPTY_EXPRESSION,
 };
 
 typedef struct {
@@ -81,16 +85,28 @@ static inline void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
 static bool is_html_whitespace(int32_t c) { return (c >= '\t' && c <= ' ') || c == 0xA0; }
 
 static bool in_interpolation(Scanner *scanner) {
-  return scanner->tags.size > 0 && array_back(&scanner->tags)->type == INTERPOLATION;
+  if (scanner->tags.size == 0) {
+    return false;
+  }
+  TagType type = array_back(&scanner->tags)->type;
+  return type == INTERPOLATION || type == RAW_INTERPOLATION;
+}
+
+// In an interpolation in the text of a style element, which only svg or math has: Angular reads
+// that text as written, so the binding parser decodes no references there (preparseElement in
+// template_parser/template_preparser.ts). An interpolation in an attribute of the style element
+// decodes them, as any attribute value does.
+static bool in_verbatim_interpolation(Scanner *scanner) {
+  return scanner->tags.size > 0 && array_back(&scanner->tags)->type == RAW_INTERPOLATION;
 }
 
 // ---------- Serialized state ----------
 //
-// The pending text in two bytes, then a varint that holds the number of tags shifted left by six,
-// a bit for closed_before_tag, the piece's number in PIECES in two bits, a bit for piece_literal, a
-// bit for an open interpolation, whose tag is always the last one, and a bit for the literal_strings
-// that follow in four bytes. Then one record per tag from the bottom of the stack, until the buffer
-// is full:
+// The pending text in two bytes, then a varint that holds the number of tags shifted left by seven,
+// a bit for an open interpolation in style text, a bit for closed_before_tag, the piece's number in
+// PIECES in two bits, a bit for piece_literal, a bit for an open interpolation, whose tag is always
+// the last one, and a bit for the literal_strings that follow in four bytes. Then one record per
+// tag from the bottom of the stack, until the buffer is full:
 // - a tag type up to END_, other than CUSTOM, in one byte,
 // - CUSTOM, the name's length in a byte, or 0 and the length in two bytes, then the name,
 // - END_ + n, a custom tag with the same name as the one n levels below it.
@@ -142,7 +158,8 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
     piece++;
   }
   unsigned size = write_varint(bytes, 2,
-                               tag_count << 6 | scanner->closed_before_tag << 5 | piece << 3 |
+                               tag_count << 7 | in_verbatim_interpolation(scanner) << 6 |
+                                   scanner->closed_before_tag << 5 | piece << 3 |
                                    scanner->piece_literal << 2 | interpolation << 1 |
                                    literal_strings);
   if (literal_strings) {
@@ -205,7 +222,8 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
   scanner->piece_literal = header >> 2 & 1;
   scanner->piece = PIECES[header >> 3 & 3];
   scanner->closed_before_tag = header >> 5 & 1;
-  unsigned tag_count = header >> 6;
+  TagType interpolation_type = header >> 6 & 1 ? RAW_INTERPOLATION : INTERPOLATION;
+  unsigned tag_count = header >> 7;
   array_reserve(&scanner->tags, tag_count + interpolation);
 
   while (size < length) {
@@ -240,7 +258,7 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     array_push(&scanner->tags, tag_new());
   }
   if (interpolation) {
-    array_push(&scanner->tags, ((Tag){INTERPOLATION, {0}}));
+    array_push(&scanner->tags, ((Tag){interpolation_type, {0}}));
   }
 }
 
@@ -535,7 +553,9 @@ static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool
         lexer->mark_end(lexer);
       }
       bool closes = piece_interpolation_closes(lexer, name, decodes);
-      TSSymbol symbol = closes ? INTERPOLATION_START : UNCLOSED_INTERPOLATION_START;
+      TSSymbol symbol = !closes ? UNCLOSED_INTERPOLATION_START
+                        : decodes ? INTERPOLATION_START
+                                  : RAW_INTERPOLATION_START;
       if (has_text && (closes || !valid_symbols[symbol])) {
         return true;
       }
@@ -543,7 +563,7 @@ static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool
         return false;
       }
       if (closes) {
-        Tag tag = (Tag){INTERPOLATION, {0}};
+        Tag tag = (Tag){decodes ? INTERPOLATION : RAW_INTERPOLATION, {0}};
         array_push(&scanner->tags, tag);
         scanner->literal_strings = 0;
       } else {
@@ -651,7 +671,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_
         (!closed_before_tag && !tag_can_contain(parent, &next_tag) &&
          !in_namespace(scanner, scanner->tags.size - 1)) ||
         // Angular closes every open element at the end of the input.
-        (parent->type != INTERPOLATION && lexer->eof(lexer))
+        (!in_interpolation(scanner) && lexer->eof(lexer))
       )
   ) {
     pop_tag(scanner);
@@ -860,7 +880,9 @@ static bool scan_pending_text(Scanner *scanner, TSLexer *lexer, PendingText pend
 // brace, and decodes where the parser decodes, which takes the comment's start state from
 // literal_strings. The comment is the last piece, so the queue is empty after it.
 static bool scan_interpolation_comment(Scanner *scanner, TSLexer *lexer) {
-  TemplateLexer raw = {.interpolation = true, .literal = scanner->literal_strings & 1};
+  TemplateLexer raw = {.interpolation = true,
+                       .literal = scanner->literal_strings & 1,
+                       .verbatim = in_verbatim_interpolation(scanner)};
   if (lexer->eof(lexer) || decode_character(&raw, lexer) != '/') {
     return false;
   }
@@ -883,9 +905,12 @@ static bool scan_interpolation_comment(Scanner *scanner, TSLexer *lexer) {
 }
 
 // The rest of the "}}" that ends an interpolation after its first '}'. A reference can write
-// either brace.
-static bool scan_interpolation_end(Scanner *scanner, TSLexer *lexer, PendingText pending) {
-  if (!read_closing_brace(lexer)) {
+// either brace, unless the interpolation reads references as written.
+static bool scan_interpolation_end(Scanner *scanner, TSLexer *lexer, PendingText pending,
+                                   bool verbatim) {
+  if (verbatim && lexer->lookahead == '}') {
+    advance(lexer);
+  } else if (verbatim || !read_closing_brace(lexer)) {
     return false;
   }
   lexer->mark_end(lexer);
@@ -908,7 +933,7 @@ static bool scan_interpolation_close(Scanner *scanner, TSLexer *lexer, PendingTe
   // References to whitespace, and whitespace after them, start a comment too, because the internal
   // lexer would read them with the '/' as a division. Before the "}}", _whitespace_references
   // takes them.
-  TemplateLexer raw = {.interpolation = true};
+  TemplateLexer raw = {.interpolation = true, .verbatim = in_verbatim_interpolation(scanner)};
   bool spaced = false;
   int32_t c = decode_character(&raw, lexer);
   while (c == WHITESPACE_REFERENCE || (spaced && is_html_whitespace(c))) {
@@ -919,7 +944,7 @@ static bool scan_interpolation_close(Scanner *scanner, TSLexer *lexer, PendingTe
     c = decode_character(&raw, lexer);
   }
   if (c == '}' && !spaced && valid_symbols[INTERPOLATION_END]) {
-    return scan_interpolation_end(scanner, lexer, pending);
+    return scan_interpolation_end(scanner, lexer, pending, raw.verbatim);
   }
   if (c == '/' && valid_symbols[INTERPOLATION_COMMENT] && !valid_symbols[INTERPOLATION_START]) {
     return scan_interpolation_comment(scanner, lexer);
@@ -1010,25 +1035,35 @@ static bool scan_reference_string_piece(Scanner *scanner, TSLexer *lexer) {
 // outside a class. The expression lexer reads the decoded text, where a reference can write any
 // character (scanRegex in packages/compiler/src/expression_parser/lexer.ts), and a line break
 // doesn't end the pattern. In an interpolation the pattern can't hold the "}}" that ends it, and a
-// pattern that holds a '&' takes the parser's state at its start from literal_strings.
-static bool scan_regular_expression_pattern(Scanner *scanner, TSLexer *lexer) {
+// pattern that holds a '&' takes the parser's state at its start from literal_strings. With
+// `verbatim`, in an interpolation that reads references as written, nothing decodes, and the token
+// ends before a "}}", so the expression has no closing '/' where Angular ends the interpolation.
+// Otherwise the grammar's own pattern, which a block parameter uses, would read on past it.
+static bool scan_regular_expression_pattern(Scanner *scanner, TSLexer *lexer, bool verbatim) {
   bool interpolation = in_interpolation(scanner);
   TemplateLexer raw = {.interpolation = interpolation,
-                       .literal = interpolation && scanner->literal_strings & 1};
+                       .literal = interpolation && scanner->literal_strings & 1,
+                       .verbatim = verbatim};
   bool ampersand = false;
   bool escaped = false;
   bool in_class = false;
   int32_t previous = 0;
-  lexer->result_symbol = DECODED_REGULAR_EXPRESSION_PATTERN;
+  lexer->result_symbol = verbatim ? RAW_REGULAR_EXPRESSION_PATTERN : DECODED_REGULAR_EXPRESSION_PATTERN;
   for (;;) {
-    lexer->mark_end(lexer);
+    if (!verbatim || previous != '}' || lexer->lookahead != '}') {
+      lexer->mark_end(lexer);
+    }
     if (lexer->eof(lexer)) {
+      return false;
+    }
+    // A NUL in text that keeps it is the end of the input to the expression lexer.
+    if (verbatim && lexer->lookahead == '\0') {
       return false;
     }
     ampersand = ampersand || at_reference(&raw, lexer);
     int32_t c = decode_character(&raw, lexer);
     if (interpolation && previous == '}' && c == '}') {
-      return false;
+      return verbatim;
     }
     if (escaped) {
       escaped = false;
@@ -1049,6 +1084,42 @@ static bool scan_regular_expression_pattern(Scanner *scanner, TSLexer *lexer) {
     }
     previous = c;
   }
+}
+
+// Whitespace to the expression lexer: every character up to a space, and U+00A0, after which it
+// skips chars.isWhitespace (scanToken in packages/compiler/src/expression_parser/lexer.ts).
+static bool is_expression_space(int32_t c) { return c <= ' ' || c == 0xA0; }
+
+// Whitespace in an interpolation in style text, which keeps every character, that the grammar's
+// whitespace doesn't take. The internal lexer can't read U+0000 to U+0008, and after U+000E to
+// U+001F it would read the "}}" as two braces, so this takes a run of whitespace that holds one of
+// them. Right after the "{{", such a run before the "}}" or a comment is an empty expression, which
+// Angular accepts, because JavaScript's trim keeps those characters. Only a blank expression is an
+// error (splitInterpolation in expression_parser/parser.ts).
+static bool scan_raw_expression_space(TSLexer *lexer, const bool *valid_symbols) {
+  while ((lexer->lookahead >= '\t' && lexer->lookahead <= '\r') || lexer->lookahead == ' ' ||
+         lexer->lookahead == 0xA0) {
+    skip(lexer);
+  }
+  if (lexer->eof(lexer) || lexer->lookahead > 0x1F ||
+      (lexer->lookahead > 8 && lexer->lookahead < 0x0E)) {
+    return false;
+  }
+  while (!lexer->eof(lexer) && is_expression_space(lexer->lookahead)) {
+    advance(lexer);
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = RAW_EXPRESSION_SPACE;
+  if (valid_symbols[RAW_EMPTY_EXPRESSION]) {
+    int32_t first = lexer->lookahead;
+    if (first == '}' || first == '/') {
+      advance(lexer);
+      if (lexer->lookahead == first) {
+        lexer->result_symbol = RAW_EMPTY_EXPRESSION;
+      }
+    }
+  }
+  return true;
 }
 
 // An escape in a string that the parser reads whole. A binding decodes every reference, so one can
@@ -1560,8 +1631,10 @@ static bool take_pending(Scanner *scanner, TSLexer *lexer, const bool *valid_sym
     skip(lexer);
   }
   lexer->mark_end(lexer);
+  // A `&` in textarea or title content starts a token of its own, while style text decodes none.
   if (in_escapable_raw_text(scanner, valid_symbols)) {
-    return pending.kind == AFTER_UNCLOSED_START && lexer->lookahead != '&' &&
+    return pending.kind == AFTER_UNCLOSED_START &&
+           (lexer->lookahead != '&' || array_back(&scanner->tags)->type == STYLE) &&
            scan_escapable_raw_text(scanner, lexer, valid_symbols, true);
   }
   if (lexer->eof(lexer)) {
@@ -1626,7 +1699,20 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   }
 
   if (valid_symbols[DECODED_REGULAR_EXPRESSION_PATTERN] && !valid_symbols[RAW_TEXT]) {
-    return scan_regular_expression_pattern(scanner, lexer);
+    return scan_regular_expression_pattern(scanner, lexer, false);
+  }
+
+  // Elsewhere, a block parameter or a `@let` value, the grammar reads the pattern up to a `;`.
+  if (valid_symbols[RAW_REGULAR_EXPRESSION_PATTERN] && !valid_symbols[RAW_TEXT] &&
+      in_verbatim_interpolation(scanner)) {
+    return scan_regular_expression_pattern(scanner, lexer, true);
+  }
+
+  // Not in a string or a template literal, whose escapes are valid there.
+  if (valid_symbols[RAW_EXPRESSION_SPACE] && !valid_symbols[RAW_ESCAPE] &&
+      is_expression_space(lexer->lookahead) && in_verbatim_interpolation(scanner) &&
+      scan_raw_expression_space(lexer, valid_symbols)) {
+    return true;
   }
 
   if (valid_symbols[ESCAPE] && !valid_symbols[RAW_TEXT] &&
@@ -1728,7 +1814,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   }
 
   if (valid_symbols[REFERENCE_STRING_START] && !valid_symbols[INTERPOLATION_END] &&
-      in_interpolation(scanner) &&
+      in_interpolation(scanner) && !in_verbatim_interpolation(scanner) &&
       (lexer->lookahead == '"' || lexer->lookahead == '\'' || lexer->lookahead == '&')) {
     return scan_reference_string_start(scanner, lexer, valid_symbols);
   }

@@ -72,6 +72,19 @@
           }
         },
         {
+          "type": "PREC",
+          "value": 1,
+          "content": {
+            "type": "ALIAS",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_raw_interpolation"
+            },
+            "named": true,
+            "value": "interpolation"
+          }
+        },
+        {
           "type": "ALIAS",
           "content": {
             "type": "SYMBOL",
@@ -2960,6 +2973,59 @@
             },
             {
               "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "ALIAS",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_interpolation_comment"
+              },
+              "named": true,
+              "value": "comment"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_interpolation_end"
+          },
+          "named": false,
+          "value": "}}"
+        }
+      ]
+    },
+    "_raw_interpolation": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_raw_interpolation_start"
+          },
+          "named": false,
+          "value": "{{"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_any_expression"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "_raw_empty_expression"
             }
           ]
         },
@@ -11397,8 +11463,22 @@
           "type": "FIELD",
           "name": "pattern",
           "content": {
-            "type": "SYMBOL",
-            "name": "regular_expression_pattern"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "regular_expression_pattern"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_raw_regular_expression_pattern"
+                },
+                "named": true,
+                "value": "regular_expression_pattern"
+              }
+            ]
           }
         },
         {
@@ -11449,13 +11529,27 @@
           "type": "FIELD",
           "name": "pattern",
           "content": {
-            "type": "ALIAS",
-            "content": {
-              "type": "SYMBOL",
-              "name": "_decoded_regular_expression_pattern"
-            },
-            "named": true,
-            "value": "regular_expression_pattern"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_decoded_regular_expression_pattern"
+                },
+                "named": true,
+                "value": "regular_expression_pattern"
+              },
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_raw_regular_expression_pattern"
+                },
+                "named": true,
+                "value": "regular_expression_pattern"
+              }
+            ]
           }
         },
         {
@@ -12825,6 +12919,10 @@
     {
       "type": "SYMBOL",
       "name": "_pending_end"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_raw_expression_space"
     }
   ],
   "conflicts": [
@@ -13018,6 +13116,22 @@
     {
       "type": "SYMBOL",
       "name": "processing_instruction"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_raw_interpolation_start"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_raw_regular_expression_pattern"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_raw_expression_space"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_raw_empty_expression"
     }
   ],
   "inline": [],
