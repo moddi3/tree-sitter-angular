@@ -87,6 +87,10 @@ typedef struct {
   int32_t character;
   // Whether ';' ended the name or the digits.
   bool terminated;
+  // Whether the grammar's entity matches it: a name that starts with a letter, "#x" and hex digits,
+  // or '#', a decimal digit and hex digits, then ';'. Where Angular reads one without an error, it
+  // makes an entity of it (_consumeEntity).
+  bool entity;
 } Reference;
 
 // Reads a character reference after its '&': a name, or '#', an optional 'x' and digits, then ';'.
@@ -106,9 +110,11 @@ static Reference read_reference(TSLexer *lexer, bool in_interpolation) {
   char name[sizeof("DiacriticalGrave")];
   unsigned length = 0;
   bool fits = true;
+  bool hex_digits = true;
   while ((lexer->lookahead >= 'a' && lexer->lookahead <= 'z') ||
          (lexer->lookahead >= 'A' && lexer->lookahead <= 'Z') ||
          (lexer->lookahead >= '0' && lexer->lookahead <= '9')) {
+    hex_digits = hex_digits && hex_value(lexer->lookahead) >= 0;
     if (length < sizeof(name) - 1) {
       name[length++] = (char)lexer->lookahead;
     } else {
@@ -122,6 +128,8 @@ static Reference read_reference(TSLexer *lexer, bool in_interpolation) {
   }
   consume(lexer);
   reference.terminated = true;
+  // A name holds letters and digits, and digits sort before letters.
+  reference.entity = length > 0 && (numeric ? hex_digits && (hex || name[0] <= '9') : name[0] > '9');
   if (!fits) {
     return reference;
   }
@@ -457,7 +465,8 @@ static bool read_closing_brace(TSLexer *lexer) {
 
 // ---------- Pending text ----------
 
-// Text or value text that Angular reads together with the interpolation or the "{{" before it.
+// Text or value text that Angular reads together with the interpolation or the "{{" before it, or
+// what the scanner found past the next '{' of a value.
 typedef enum {
   NO_PENDING_TEXT,
   // Inside an interpolation whose interpolation token goes on after the end of the expression.
@@ -467,6 +476,11 @@ typedef enum {
   IN_INTERPOLATION_TOKEN,
   // After a "{{" in text that the parser finds no end for: the rest of the text is text.
   AFTER_UNCLOSED_START,
+  // Before a '{' that an entity follows in a value: the '{' is text.
+  BRACE_TEXT,
+  // Before a '{' that an entity for '{' follows in a value: the two start an interpolation that the
+  // parser closes.
+  BRACE_INTERPOLATION,
 } PendingTextKind;
 
 typedef struct {
@@ -476,24 +490,24 @@ typedef struct {
 
 static const int32_t PACKED_QUOTES[] = {0, '"', '\'', '`'};
 
-// The pending text in nine bits. A pending step is always one of the first four.
+// The pending text in ten bits. A pending step is always one of the first four.
 static uint16_t pack_text(PendingText text) {
   unsigned quote = 0;
   while (PACKED_QUOTES[quote] != text.lexer.quote) {
     quote++;
   }
-  return text.kind | text.lexer.interpolation << 2 | text.lexer.comment << 3 | quote << 4 |
-         (text.lexer.step & 3) << 6 | text.lexer.literal << 8;
+  return text.kind | text.lexer.interpolation << 3 | text.lexer.comment << 4 | quote << 5 |
+         (text.lexer.step & 3) << 7 | text.lexer.literal << 9;
 }
 
 static PendingText unpack_text(uint16_t bits) {
   return (PendingText){
-      .kind = bits & 3,
-      .lexer = {.interpolation = bits >> 2 & 1,
-                .comment = bits >> 3 & 1,
-                .quote = PACKED_QUOTES[bits >> 4 & 3],
-                .step = bits >> 6 & 3,
-                .literal = bits >> 8 & 1},
+      .kind = bits & 7,
+      .lexer = {.interpolation = bits >> 3 & 1,
+                .comment = bits >> 4 & 1,
+                .quote = PACKED_QUOTES[bits >> 5 & 3],
+                .step = bits >> 7 & 3,
+                .literal = bits >> 9 & 1},
   };
 }
 

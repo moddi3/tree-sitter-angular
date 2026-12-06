@@ -28,6 +28,10 @@ enum TokenType {
   DOUBLE_QUOTED_BINDING_START,
   SINGLE_QUOTED_BINDING_START,
   EMPTY_ATTRIBUTE_VALUE,
+  DOUBLE_QUOTED_VALUE_TEXT,
+  SINGLE_QUOTED_VALUE_TEXT,
+  UNQUOTED_VALUE_TEXT,
+  BRACE_BEFORE_ENTITY,
 };
 
 typedef struct {
@@ -807,6 +811,99 @@ static bool scan_quoted_binding_start(TSLexer *lexer, const bool *valid_symbols)
   return value_ends_in_code(lexer, quote);
 }
 
+// Reads the next character of an attribute value as read_character does, and says whether it is a
+// character reference that the lexer makes an entity of: one outside an interpolation token.
+static int32_t read_value_character(TemplateLexer *raw, Context context, TSLexer *lexer,
+                                    bool *entity) {
+  *entity = false;
+  if (raw->interpolation || raw->step != RAW_CHECK || lexer->lookahead != '&') {
+    return read_character(raw, context, lexer);
+  }
+  advance(lexer);
+  Reference reference = read_reference(lexer, false);
+  *entity = reference.entity;
+  return reference.character;
+}
+
+// A part of an attribute value. Angular's lexer reads the value up to its end with interpolations
+// and entities in it (_consumeAttributeValue and _consumeWithInterpolation in
+// packages/compiler/src/ml_parser/lexer.ts), and the binding parser splits the decoded value. Text
+// ends before a "{{" that the parser closes within the value, and before an entity, which the
+// grammar's entity reads. After a "{{" without an end, the rest of the value is text. After an
+// interpolation whose interpolation token goes on, such as "{{ a //}}", the lexer reads on in that
+// token, where a backslash hides the next character from the end of the value.
+//
+// A '{' that an entity follows is text up to the entity, unless the entity is a '{' and the two
+// start an interpolation that the parser closes. Only the text after the entity tells, so the
+// scanner reads on, ends the text before the '{' or returns an empty BRACE_BEFORE_ENTITY there,
+// and keeps what it found for the next token. The grammar joins the text on both sides of that
+// end, as Angular's lexer joins neighboring text tokens (mergeTextTokens).
+static bool scan_attribute_value(Scanner *scanner, TSLexer *lexer, Context context,
+                                 enum TokenType text_symbol, PendingText pending) {
+  lexer->result_symbol = text_symbol;
+  lexer->mark_end(lexer);
+  TemplateLexer raw = pending.kind == IN_INTERPOLATION_TOKEN ? pending.lexer : (TemplateLexer){0};
+  bool text = false;
+  for (;;) {
+    TemplateLexer before = raw;
+    bool entity;
+    int32_t c = read_value_character(&raw, context, lexer, &entity);
+    if (c == END_OF_TEXT) {
+      return text;
+    }
+    if (c == '{' && may_be_brace(lexer)) {
+      if (pending.kind == BRACE_TEXT) {
+        lexer->mark_end(lexer);
+        return true;
+      }
+      bool second_entity;
+      c = read_value_character(&raw, context, lexer, &second_entity);
+      if (!entity && second_entity && pending.kind != BRACE_INTERPOLATION) {
+        uint32_t literal_strings;
+        bool closes = c == '{' && interpolation_closes(&raw, context, lexer, &literal_strings);
+        scanner->text = (PendingText){closes ? BRACE_INTERPOLATION : BRACE_TEXT};
+        if (!text) {
+          lexer->result_symbol = BRACE_BEFORE_ENTITY;
+        }
+        return true;
+      }
+      if (c == '{') {
+        if (!text) {
+          lexer->mark_end(lexer);
+        }
+        uint32_t literal_strings;
+        if (interpolation_closes(&raw, context, lexer, &literal_strings)) {
+          if (text && before.interpolation) {
+            scanner->text = (PendingText){IN_INTERPOLATION_TOKEN, before};
+          } else if (!text) {
+            array_push(&scanner->tags, ((Tag){INTERPOLATION, {0}}));
+            if (raw.interpolation) {
+              scanner->text = (PendingText){AFTER_EXPRESSION, raw};
+            }
+            scanner->literal_strings = literal_strings;
+            lexer->result_symbol = INTERPOLATION_START;
+          }
+          return true;
+        }
+        if (entity) {
+          return text;
+        }
+        // Only a "{{" written as itself starts an interpolation token, which takes the rest.
+        lexer->mark_end(lexer);
+        return true;
+      }
+    }
+    if (entity) {
+      return text;
+    }
+    lexer->mark_end(lexer);
+    text = true;
+    if (c == END_OF_TEXT) {
+      return true;
+    }
+  }
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   PendingText pending = scanner->text;
   if (pending.kind != AFTER_EXPRESSION) {
@@ -822,6 +919,16 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       is_unquoted_value_end(lexer->lookahead)) {
     lexer->result_symbol = UNQUOTED_VALUE_END;
     return true;
+  }
+
+  if (valid_symbols[DOUBLE_QUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    return scan_attribute_value(scanner, lexer, IN_DOUBLE_QUOTED_VALUE, DOUBLE_QUOTED_VALUE_TEXT,
+                                pending);
+  }
+
+  if (valid_symbols[SINGLE_QUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    return scan_attribute_value(scanner, lexer, IN_SINGLE_QUOTED_VALUE, SINGLE_QUOTED_VALUE_TEXT,
+                                pending);
   }
 
   // U+00A0 is whitespace in the extras too, so a token after it, such as the `@` of a block, still
@@ -861,6 +968,15 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       !is_unquoted_value_end(lexer->lookahead)) {
     lexer->result_symbol = UNQUOTED_VALUE_START;
     return true;
+  }
+
+  if (valid_symbols[UNQUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    // Before the first part, Angular skips whitespace after the `=`, U+00A0 included
+    // (_consumeAttribute in packages/compiler/src/ml_parser/lexer.ts).
+    while (!valid_symbols[UNQUOTED_VALUE_END] && is_html_whitespace(lexer->lookahead)) {
+      skip(lexer);
+    }
+    return scan_attribute_value(scanner, lexer, IN_UNQUOTED_VALUE, UNQUOTED_VALUE_TEXT, pending);
   }
 
   if (((lexer->lookahead == '"' && valid_symbols[DOUBLE_QUOTED_BINDING_START]) ||
