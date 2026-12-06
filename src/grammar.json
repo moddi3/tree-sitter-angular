@@ -4365,8 +4365,16 @@
                   "value": "."
                 },
                 {
-                  "type": "SYMBOL",
-                  "name": "class_name"
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "SYMBOL",
+                      "name": "class_name"
+                    },
+                    {
+                      "type": "BLANK"
+                    }
+                  ]
                 }
               ]
             },
@@ -4380,20 +4388,8 @@
     "class_name": {
       "type": "TOKEN",
       "content": {
-        "type": "REPEAT1",
-        "content": {
-          "type": "CHOICE",
-          "members": [
-            {
-              "type": "PATTERN",
-              "value": "[\\!a-zA-Z0-9_\\-\\/:'\"().]+"
-            },
-            {
-              "type": "PATTERN",
-              "value": "\\[[^\\]]+\\]"
-            }
-          ]
-        }
+        "type": "PATTERN",
+        "value": "(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[(?:[^\\[\\]\\r\\n]|\\[[^\\[\\]\\r\\n]*\\])*\\])*\\])*\\])*\\])+"
       }
     },
     "_normal_attribute": {

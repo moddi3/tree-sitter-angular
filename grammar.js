@@ -905,18 +905,17 @@ module.exports = grammar(HTML, {
     class_binding: ($) =>
       seq(
         alias('class', $.identifier),
-        optional(seq(alias($._binding_name_dot, '.'), $.class_name)),
+        optional(seq(alias($._binding_name_dot, '.'), optional($.class_name))),
       ),
 
-    class_name: () =>
-      token(
-        repeat1(
-          choice(
-            /[\!a-zA-Z0-9_\-\/:'"().]+/, // regular characters (no brackets)
-            /\[[^\]]+\]/, // bracket pairs for arbitrary variants like [size='large']
-          ),
-        ),
-      ),
+    // Inside square brackets the attribute name ends only at the `]` that balances the first `[`, or
+    // at a newline (_consumeAttributeName in lexer.ts), and the binding parser keeps everything after
+    // `class.` (binding_parser.ts). Brackets nest up to five levels here.
+    class_name: () => {
+      let part = '[^\\[\\]\\r\\n]';
+      for (let depth = 0; depth < 5; depth++) part = `(?:[^\\[\\]\\r\\n]|\\[${part}*\\])`;
+      return token(new RegExp(`${part}+`));
+    },
 
     _normal_attribute: ($) =>
       seq(
