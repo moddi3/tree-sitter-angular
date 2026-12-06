@@ -1083,217 +1083,86 @@ static bool is_unquoted_value_end(int32_t c) {
 // reads the decoded value (packages/compiler/src/expression_parser/lexer.ts). If that quote falls in
 // a string, a template literal or a regular expression, the expression has no end there.
 
-// Reads one character of the value, decoding a character reference as _consumeEntity does: a
-// numeric one, with any number of digits, and a named one. It never reads the quote that ends the
-// value.
-static int32_t read_value_char(TSLexer *lexer) {
-  int32_t c = lexer->lookahead;
-  advance(lexer);
-  if (c != '&') {
-    return c;
+// Where a "//" outside quotes starts a comment, which the parser cuts off before the expression
+// lexer reads the value (_commentStart in packages/compiler/src/expression_parser/parser.ts). A
+// backslash hides the character after it.
+typedef struct {
+  int32_t quote;
+  bool escaped;
+  // The last character was a '/' outside quotes.
+  bool slash;
+} CommentStart;
+
+// Takes the next decoded character and says whether it completes the "//" that starts a comment.
+static bool comment_starts_with(CommentStart *start, int32_t c) {
+  bool slash = start->slash;
+  start->slash = false;
+  if (start->escaped) {
+    start->escaped = false;
+  } else if (c == '\\') {
+    start->escaped = true;
+  } else if (!start->quote && c == '/') {
+    start->slash = true;
+    return slash;
+  } else if (start->quote == c) {
+    start->quote = 0;
+  } else if (!start->quote && is_quote(c)) {
+    start->quote = c;
   }
-  if (lexer->lookahead == '#') {
-    advance(lexer);
-    bool hex = lexer->lookahead == 'x' || lexer->lookahead == 'X';
-    if (hex) {
-      advance(lexer);
-    }
-    // parseInt stops at the first digit that is not decimal, so `&#39a;` is a quote.
-    int32_t code = 0;
-    bool cut = false;
-    while (iswxdigit(lexer->lookahead)) {
-      int value = lexer->lookahead <= '9' ? lexer->lookahead - '0' : (lexer->lookahead | 0x20) - 'a' + 10;
-      cut = cut || (!hex && value > 9);
-      if (!cut && code <= 0x10FFFF) {
-        code = code * (hex ? 16 : 10) + value;
-      }
-      advance(lexer);
-    }
-    if (lexer->lookahead != ';') {
-      return '&';
-    }
-    advance(lexer);
-    return code;
-  }
-  char name[sizeof("NonBreakingSpace")];
-  unsigned length = 0;
-  while (length < sizeof(name) - 1 && iswalnum(lexer->lookahead)) {
-    name[length++] = (char)lexer->lookahead;
-    advance(lexer);
-  }
-  name[length] = '\0';
-  if (lexer->lookahead != ';') {
-    return '&';
-  }
-  advance(lexer);
-  // Every name that Angular's NAMED_ENTITIES maps to an ASCII character or to U+00A0. Any other
-  // name stands for a character that matters to none of the checks below.
-  static const struct {
-    const char *name;
-    int32_t c;
-  } REFERENCES[] = {
-      {"AMP", '&'},     {"DiacriticalGrave", '`'},  {"GT", '>'},                 {"Hat", '^'},
-      {"LT", '<'},      {"NewLine", '\n'},          {"NonBreakingSpace", 0xA0},  {"QUOT", '"'},
-      {"Tab", '\t'},    {"UnderBar", '_'},          {"VerticalLine", '|'},       {"amp", '&'},
-      {"apos", '\''},   {"ast", '*'},               {"bsol", '\\'},              {"colon", ':'},
-      {"comma", ','},   {"commat", '@'},            {"dollar", '$'},             {"equals", '='},
-      {"excl", '!'},    {"grave", '`'},             {"gt", '>'},                 {"lbrace", '{'},
-      {"lbrack", '['},  {"lcub", '{'},              {"lowbar", '_'},             {"lpar", '('},
-      {"lsqb", '['},    {"lt", '<'},                {"midast", '*'},             {"nbsp", 0xA0},
-      {"num", '#'},     {"percnt", '%'},            {"period", '.'},             {"plus", '+'},
-      {"quest", '?'},   {"quot", '"'},              {"rbrace", '}'},             {"rbrack", ']'},
-      {"rcub", '}'},    {"rpar", ')'},              {"rsqb", ']'},               {"semi", ';'},
-      {"sol", '/'},     {"verbar", '|'},            {"vert", '|'},
-  };
-  for (unsigned i = 0; i < sizeof(REFERENCES) / sizeof(REFERENCES[0]); i++) {
-    if (strcmp(name, REFERENCES[i].name) == 0) {
-      return REFERENCES[i].c;
-    }
-  }
-  return OTHER_CHARACTER;
+  return false;
 }
 
-static bool is_operator_char(int32_t c) {
-  static const char OPERATORS[] = "+-*/%^?=!<>&|";
-  return c > 0 && c < 128 && memchr(OPERATORS, (int)c, sizeof(OPERATORS) - 1) != NULL;
-}
+// The decoded text of a binding value, as far as the expression lexer and the parser's comment
+// search need it.
+typedef struct {
+  CommentStart comment;
+  bool in_comment;
+  Pieces pieces;
+} ValueCode;
 
-static bool is_operand_end(int32_t c) {
-  return iswalnum(c) || c == '_' || c == '$' || c == ')' || c == ']';
-}
-
-// isStartOfRegex: a regular expression starts first, after an operator, '(', '[', ',' or ':', and
-// after a '!' that negates.
-static bool regex_can_start(int32_t previous, int32_t before_previous) {
-  if (previous == '!') {
-    return !is_operand_end(before_previous);
+static void value_code_step(ValueCode *code, int32_t c) {
+  code->in_comment = code->in_comment || comment_starts_with(&code->comment, c);
+  if (!code->in_comment) {
+    pieces_step(&code->pieces, c, false, false, false);
   }
-  return previous == 0 || is_operator_char(previous) || previous == '(' || previous == '[' ||
-         previous == ',' || previous == ':';
 }
 
-enum ValueLexMode { IN_CODE, IN_STRING, IN_TEMPLATE, IN_REGEX, IN_REGEX_CLASS, IN_COMMENT };
-
-#define MAX_TEMPLATE_DEPTH 8
-
-// Whether the value from here ends at `quote` outside every string, template literal and regular
-// expression. A "//" outside quotes starts a comment up to the end (_commentStart in
-// packages/compiler/src/expression_parser/parser.ts).
+// Whether the value from here ends at `quote` in code or in a comment. The template lexer decodes
+// every reference in the value (_consumeEntity), and the expression lexer finds strings, template
+// literals and regular expressions in the decoded text as it does in an interpolation (Pieces).
 static bool value_ends_in_code(TSLexer *lexer, int32_t quote) {
-  enum ValueLexMode mode = IN_CODE;
-  int32_t string_quote = 0;
-  bool escaped = false;
-  // Open "${" substitutions, and the '{' still open in each.
-  unsigned braces[MAX_TEMPLATE_DEPTH];
-  unsigned depth = 0;
-  int32_t previous = 0;
-  int32_t before_previous = 0;
-  // _commentStart's own quote tracking.
-  int32_t comment_quote = 0;
-  bool comment_escaped = false;
-
-  // The next character, read ahead, so that a reference can write the second character of "//"
-  // and "${". END_OF_TEXT at the quote that ends the value.
-  int32_t next = lexer->eof(lexer) || lexer->lookahead == quote ? END_OF_TEXT : read_value_char(lexer);
-  while (next != END_OF_TEXT) {
-    int32_t c = next;
-    next = lexer->eof(lexer) || lexer->lookahead == quote ? END_OF_TEXT : read_value_char(lexer);
-
-    if (comment_escaped) {
-      comment_escaped = false;
-    } else if (c == '\\') {
-      comment_escaped = true;
-    } else if (!comment_quote && c == '/' && next == '/') {
-      mode = IN_COMMENT;
-    } else if (comment_quote == c) {
-      comment_quote = 0;
-    } else if (!comment_quote && (c == '"' || c == '\'' || c == '`')) {
-      comment_quote = c;
-    }
-
-    if (mode == IN_COMMENT) {
+  ValueCode code = {0};
+  while (!lexer->eof(lexer) && lexer->lookahead != quote) {
+    int32_t c = lexer->lookahead;
+    consume(lexer);
+    if (c != '&') {
+      value_code_step(&code, c);
       continue;
     }
-    if (escaped) {
-      escaped = false;
+    Reference reference = read_reference(lexer, false);
+    if (reference.terminated) {
+      value_code_step(&code, reference.character);
       continue;
     }
-    switch (mode) {
-    case IN_STRING:
-      if (c == '\\') {
-        escaped = true;
-      } else if (c == string_quote) {
-        mode = IN_CODE;
-        before_previous = previous;
-        previous = c;
-      }
-      break;
-    case IN_TEMPLATE:
-      if (c == '\\') {
-        escaped = true;
-      } else if (c == '`') {
-        mode = IN_CODE;
-        before_previous = previous;
-        previous = c;
-      } else if (c == '$' && next == '{') {
-        if (depth == MAX_TEMPLATE_DEPTH) {
-          return true;
-        }
-        next = lexer->eof(lexer) || lexer->lookahead == quote ? END_OF_TEXT : read_value_char(lexer);
-        braces[depth++] = 0;
-        mode = IN_CODE;
-        previous = '(';
-      }
-      break;
-    case IN_REGEX:
-    case IN_REGEX_CLASS:
-      if (c == '\\') {
-        escaped = true;
-      } else if (c == '[') {
-        mode = IN_REGEX_CLASS;
-      } else if (c == ']') {
-        mode = IN_REGEX;
-      } else if (c == '/' && mode == IN_REGEX) {
-        mode = IN_CODE;
-        before_previous = previous;
-        previous = 'a';
-      }
-      break;
-    default:
-      if (c <= ' ' || c == 0xA0) {
-        break;
-      }
-      if (c == '"' || c == '\'') {
-        mode = IN_STRING;
-        string_quote = c;
-      } else if (c == '`') {
-        mode = IN_TEMPLATE;
-      } else if (c == '/' && regex_can_start(previous, before_previous)) {
-        mode = IN_REGEX;
-      } else if (c == '{' && depth > 0) {
-        braces[depth - 1]++;
-      } else if (c == '}' && depth > 0 && braces[depth - 1] == 0) {
-        depth--;
-        mode = IN_TEMPLATE;
-      } else if (c == '}' && depth > 0) {
-        braces[depth - 1]--;
-      }
-      if (mode == IN_CODE) {
-        before_previous = previous;
-        previous = c;
-      }
+    // A '&' that no ';' ends is text, and the name after it is code, as in "a &&b / 2".
+    value_code_step(&code, '&');
+    for (const char *name = reference.name; *name; name++) {
+      value_code_step(&code, *name);
     }
   }
-  return lexer->lookahead == quote && ((mode == IN_CODE && depth == 0) || mode == IN_COMMENT);
+  // Past the deepest substitution Pieces reads nothing, so the value counts as ending in code.
+  return lexer->lookahead == quote &&
+         (code.in_comment || code.pieces.quote == -1 ||
+          (code.pieces.quote == 0 && code.pieces.depth == 0));
 }
 
 // The end of an unquoted binding value, after any whitespace that references write at the end of
 // the expression, which the internal lexer would read with the '>' or '/' after it as an operator.
 static bool scan_unquoted_value_end(TSLexer *lexer) {
   lexer->result_symbol = UNQUOTED_VALUE_END;
+  TemplateLexer raw = {0};
   while (lexer->lookahead == '&') {
-    int32_t c = read_value_char(lexer);
-    if (c > ' ' && c != 0xA0) {
+    if (decode_character(&raw, lexer) != WHITESPACE_REFERENCE) {
       return false;
     }
     lexer->mark_end(lexer);
