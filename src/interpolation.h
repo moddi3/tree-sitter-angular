@@ -58,29 +58,44 @@ static bool block_follows(TSLexer *lexer) {
 // What a reference stands for when it is none of the characters below.
 #define OTHER_CHARACTER 0xFFFD
 
-// The references that matter here: the braces, the quotes, the backslash before a quote and the
-// slash of a comment. These are every name in Angular's NAMED_ENTITIES for those characters.
+// What a reference to whitespace stands for: a character that the expression lexer skips, any up to
+// a space and U+00A0 (scanToken in packages/compiler/src/expression_parser/lexer.ts). It is not
+// whitespace where the template lexer reads it.
+#define WHITESPACE_REFERENCE 0xFFFE
+
+// The references that matter here: the braces, the quotes, the backslash of an escape, the slash
+// of a comment, the `$` of a template substitution, the brackets of a class in a regular
+// expression and whitespace. These are every name in Angular's NAMED_ENTITIES for those
+// characters. A numeric reference can also write the `u` and the hex digits of a unicode escape,
+// which no name in NAMED_ENTITIES stands for.
 static const struct {
   const char *name;
   int32_t character;
 } SIGNIFICANT_REFERENCES[] = {
     {"lbrace", '{'}, {"lcub", '{'}, {"rbrace", '}'},  {"rcub", '}'},  {"quot", '"'},
     {"QUOT", '"'},   {"apos", '\''}, {"grave", '`'},  {"DiacriticalGrave", '`'},
-    {"bsol", '\\'},  {"sol", '/'},
+    {"bsol", '\\'},  {"sol", '/'},   {"dollar", '$'}, {"lbrack", '['}, {"lsqb", '['},
+    {"rbrack", ']'}, {"rsqb", ']'},  {"Tab", WHITESPACE_REFERENCE},
+    {"NewLine", WHITESPACE_REFERENCE}, {"nbsp", WHITESPACE_REFERENCE},
+    {"NonBreakingSpace", WHITESPACE_REFERENCE},
 };
-
-static int32_t significant_character(uint32_t code_point) {
-  return code_point == '{' || code_point == '}' || is_quote((int32_t)code_point) ||
-                 code_point == '\\' || code_point == '/'
-             ? (int32_t)code_point
-             : OTHER_CHARACTER;
-}
 
 static int hex_value(int32_t c) {
   if (c >= '0' && c <= '9') return c - '0';
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
   if (c >= 'A' && c <= 'F') return c - 'A' + 10;
   return -1;
+}
+
+static int32_t significant_character(uint32_t code_point) {
+  int32_t c = (int32_t)code_point;
+  if (code_point <= ' ' || code_point == 0xA0) {
+    return WHITESPACE_REFERENCE;
+  }
+  return c == '{' || c == '}' || is_quote(c) || c == '\\' || c == '/' || c == '$' || c == '[' ||
+                 c == ']' || c == 'u' || hex_value(c) >= 0
+             ? c
+             : OTHER_CHARACTER;
 }
 
 typedef struct {
@@ -107,14 +122,25 @@ static Reference read_reference(TSLexer *lexer, bool in_interpolation) {
     if (hex) consume(lexer);
   }
 
+  // The name, and the value of the digits as parseInt reads them: up to the first digit that is
+  // not decimal after "&#", which the parser does not decode.
   char name[sizeof("DiacriticalGrave")];
   unsigned length = 0;
   bool fits = true;
   bool hex_digits = true;
+  uint32_t code_point = 0;
+  unsigned digits = 0;
+  bool cut = false;
   while ((lexer->lookahead >= 'a' && lexer->lookahead <= 'z') ||
          (lexer->lookahead >= 'A' && lexer->lookahead <= 'Z') ||
          (lexer->lookahead >= '0' && lexer->lookahead <= '9')) {
-    hex_digits = hex_digits && hex_value(lexer->lookahead) >= 0;
+    int value = hex_value(lexer->lookahead);
+    hex_digits = hex_digits && value >= 0;
+    cut = cut || (!hex && value > 9);
+    if (numeric && hex_digits && !cut) {
+      code_point = code_point > 0x10FFFF ? code_point : code_point * (hex ? 16 : 10) + value;
+      digits++;
+    }
     if (length < sizeof(name) - 1) {
       name[length++] = (char)lexer->lookahead;
     } else {
@@ -130,35 +156,17 @@ static Reference read_reference(TSLexer *lexer, bool in_interpolation) {
   reference.terminated = true;
   // A name holds letters and digits, and digits sort before letters.
   reference.entity = length > 0 && (numeric ? hex_digits && (hex || name[0] <= '9') : name[0] > '9');
-  if (!fits) {
-    return reference;
-  }
 
   if (!numeric) {
-    for (unsigned i = 0; i < sizeof(SIGNIFICANT_REFERENCES) / sizeof(SIGNIFICANT_REFERENCES[0]);
-         i++) {
+    for (unsigned i = 0;
+         fits && i < sizeof(SIGNIFICANT_REFERENCES) / sizeof(SIGNIFICANT_REFERENCES[0]); i++) {
       if (strcmp(name, SIGNIFICANT_REFERENCES[i].name) == 0) {
         reference.character = SIGNIFICANT_REFERENCES[i].character;
       }
     }
     return reference;
   }
-
-  uint32_t code_point = 0;
-  unsigned digits = 0;
-  for (unsigned i = 0; i < length; i++) {
-    int value = hex_value(name[i]);
-    if (value < 0) return reference;
-    if (!hex && value > 9) {
-      // The parser takes decimal digits only. The lexer takes hex digits and parseInt stops at the
-      // first one that is not decimal.
-      if (in_interpolation) return reference;
-      break;
-    }
-    code_point = code_point > 0x10FFFF ? code_point : code_point * (hex ? 16 : 10) + value;
-    digits++;
-  }
-  if (digits > 0) {
+  if (hex_digits && digits > 0 && !(cut && in_interpolation)) {
     reference.character = significant_character(code_point);
   }
   return reference;
@@ -193,6 +201,8 @@ typedef struct {
   // Inside an interpolation token after a '&' that ';' does not follow at once: the parser's
   // /&([^;]+);/ reads up to the next ';' and decodes nothing there.
   bool literal;
+  // In a block parameter or a `@let` value, which Angular reads as written.
+  bool verbatim;
 } TemplateLexer;
 
 typedef enum {
@@ -221,6 +231,9 @@ static bool at_value_end(Context context, int32_t c) {
 static int32_t decode_character(TemplateLexer *raw, TSLexer *lexer) {
   int32_t c = lexer->lookahead;
   consume(lexer);
+  if (raw->verbatim) {
+    return c;
+  }
   if (!raw->interpolation) {
     return c == '&' ? read_reference(lexer, false).character : c;
   }
@@ -233,6 +246,11 @@ static int32_t decode_character(TemplateLexer *raw, TSLexer *lexer) {
   Reference reference = read_reference(lexer, true);
   raw->literal = !reference.terminated;
   return reference.character;
+}
+
+// Whether a '&' that may start a reference comes next.
+static bool at_reference(TemplateLexer *raw, TSLexer *lexer) {
+  return !raw->verbatim && lexer->lookahead == '&';
 }
 
 // A character inside an interpolation token, at a step with the checks.
@@ -367,38 +385,198 @@ static bool expression_ends_with(ExpressionEnd *end, int32_t c) {
   return false;
 }
 
+// ---------- Pieces that start where the parser may decode nothing ----------
+
+// Inside an interpolation token, the parser decodes with .replace(/&([^;]+);/g, decodeEntity):
+// from a '&' that a known name, "#x" and hex digits, or '#' and decimal digits and a ';' don't
+// follow, it decodes nothing up to the next ';' (decode_character's `literal`). Such a span can
+// start before a string literal or template characters and run into them, as in
+// "{{ a && `b&grave;` }}". So interpolation_closes queues the start state of each piece, in order:
+// a string literal in single or double quotes that holds a '&', and the characters of a template
+// literal between a backtick, "${" and "}" that hold a '&'. Bit i of the queue is the state of the
+// i-th piece.
+
+#define MAX_QUEUED_PIECES 32
+#define MAX_SUBSTITUTION_DEPTH 8
+
+typedef enum {
+  SEGMENT_CHARACTER,
+  // A '$' that may start a "${".
+  SEGMENT_DOLLAR,
+  // The backslash that starts an escape.
+  SEGMENT_ESCAPE,
+  SEGMENT_END_BACKTICK,
+  SEGMENT_END_SUBSTITUTION,
+} SegmentStep;
+
+// The characters of a template literal up to a backtick or "${", as scanTemplateLiteralPart in
+// packages/compiler/src/expression_parser/lexer.ts reads them in the decoded text.
+typedef struct {
+  bool escaped;
+  // After a '$', which is a character unless a '{' follows.
+  bool dollar;
+  // Whether that '$' starts with a '&'.
+  bool dollar_ampersand;
+  // Whether a character of the segment starts with a '&'.
+  bool ampersand;
+} TemplateSegment;
+
+static SegmentStep template_segment_step(TemplateSegment *segment, int32_t c, bool at_ampersand) {
+  bool dollar = segment->dollar;
+  segment->dollar = false;
+  segment->ampersand = segment->ampersand || (dollar && segment->dollar_ampersand);
+  if (dollar && c == '{') {
+    // A reference in the "${" decodes only where the parser decodes, so it counts too.
+    segment->ampersand = segment->ampersand || at_ampersand;
+    return SEGMENT_END_SUBSTITUTION;
+  }
+  if (segment->escaped) {
+    segment->escaped = false;
+  } else if (c == '`') {
+    return SEGMENT_END_BACKTICK;
+  } else if (c == '\\') {
+    segment->escaped = true;
+    segment->ampersand = segment->ampersand || at_ampersand;
+    return SEGMENT_ESCAPE;
+  } else if (c == '$') {
+    segment->dollar = true;
+    segment->dollar_ampersand = at_ampersand;
+    return SEGMENT_DOLLAR;
+  }
+  segment->ampersand = segment->ampersand || at_ampersand;
+  return SEGMENT_CHARACTER;
+}
+
+// The rest of an escape after its backslash, as scanStringBackslash in
+// packages/compiler/src/expression_parser/lexer.ts reads the decoded text: 'u' and four hex digits,
+// or any other one character. A 'u' without four hex digits is an error. Each character also goes
+// through `segment` when there is one.
+static bool read_escape(TemplateLexer *raw, TSLexer *lexer, TemplateSegment *segment) {
+  for (unsigned i = 0; i < 5; i++) {
+    if (lexer->eof(lexer)) {
+      return false;
+    }
+    bool at_ampersand = at_reference(raw, lexer);
+    int32_t c = decode_character(raw, lexer);
+    if (segment) {
+      template_segment_step(segment, c, at_ampersand);
+    }
+    if (i == 0 && c != 'u') {
+      return true;
+    }
+    if (i > 0 && hex_value(c) < 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Finds the pieces in the decoded characters of an expression, as the expression lexer reads them:
+// strings, template literals and their substitutions. It doesn't tell regular expressions apart.
+typedef struct {
+  // The quote of the open string literal, '`' in template characters, 0 in code, or -1 past the
+  // deepest substitution, where the rest queues nothing.
+  int32_t quote;
+  bool escaped;
+  // Whether the open string literal holds a '&'.
+  bool ampersand;
+  // The start state of the open piece.
+  bool literal;
+  TemplateSegment segment;
+  unsigned depth;
+  // The '{' still open in each open substitution.
+  unsigned braces[MAX_SUBSTITUTION_DEPTH];
+  unsigned count;
+  uint32_t queue;
+} Pieces;
+
+static void queue_piece(Pieces *pieces) {
+  if (pieces->count < MAX_QUEUED_PIECES) {
+    pieces->queue |= (uint32_t)pieces->literal << pieces->count;
+  }
+  pieces->count++;
+}
+
+static void open_segment(Pieces *pieces, bool literal) {
+  pieces->quote = '`';
+  pieces->segment = (TemplateSegment){0};
+  pieces->literal = literal;
+}
+
+// Takes the next decoded character, whether a '&' starts it, and the parser's state before and
+// after it.
+static void pieces_step(Pieces *pieces, int32_t c, bool at_ampersand, bool literal_before,
+                        bool literal_after) {
+  if (pieces->quote == '`') {
+    SegmentStep step = template_segment_step(&pieces->segment, c, at_ampersand);
+    if (step == SEGMENT_END_BACKTICK || step == SEGMENT_END_SUBSTITUTION) {
+      if (pieces->segment.ampersand) {
+        queue_piece(pieces);
+      }
+      pieces->quote = 0;
+    }
+    if (step == SEGMENT_END_SUBSTITUTION) {
+      if (pieces->depth == MAX_SUBSTITUTION_DEPTH) {
+        pieces->quote = -1;
+      } else {
+        pieces->braces[pieces->depth++] = 0;
+      }
+    }
+  } else if (pieces->quote > 0) {
+    pieces->ampersand = pieces->ampersand || at_ampersand;
+    if (pieces->escaped) {
+      pieces->escaped = false;
+    } else if (c == '\\') {
+      pieces->escaped = true;
+    } else if (c == pieces->quote) {
+      if (pieces->ampersand) {
+        queue_piece(pieces);
+      }
+      pieces->quote = 0;
+    }
+  } else if (pieces->quote == 0) {
+    if (c == '"' || c == '\'') {
+      pieces->quote = c;
+      pieces->escaped = false;
+      pieces->ampersand = at_ampersand;
+      pieces->literal = literal_before;
+    } else if (c == '`') {
+      open_segment(pieces, literal_after);
+    } else if (c == '{' && pieces->depth > 0) {
+      pieces->braces[pieces->depth - 1]++;
+    } else if (c == '}' && pieces->depth > 0) {
+      if (pieces->braces[pieces->depth - 1] == 0) {
+        pieces->depth--;
+        open_segment(pieces, literal_after);
+      } else {
+        pieces->braces[pieces->depth - 1]--;
+      }
+    }
+  }
+}
+
 // After a "{{": whether the parser finds the end of the interpolation before the text or the value
-// ends. On true the template lexer is where it is right after that end, and bit i of
-// *literal_strings says whether the i-th string literal in single or double quotes that holds a '&'
-// starts where the parser decodes no references, as in "{{ a && 'b&apos;' }}".
+// ends. On true the template lexer is where it is right after that end, and *queue holds the start
+// states of the pieces in the expression.
 static bool interpolation_closes(TemplateLexer *raw, Context context, TSLexer *lexer,
-                                 uint32_t *literal_strings) {
+                                 uint32_t *queue) {
   ExpressionEnd end = {0};
-  *literal_strings = 0;
-  unsigned strings = 0;
-  bool literal_string = false;
-  bool ampersand = false;
+  Pieces pieces = {0};
   for (;;) {
     bool literal = raw->literal;
     bool at_ampersand = lexer->lookahead == '&';
-    int32_t quote = end.quote;
     int32_t c = read_character(raw, context, lexer);
     if (c == END_OF_TEXT) {
+      *queue = 0;
       return false;
     }
     if (expression_ends_with(&end, c)) {
+      *queue = pieces.queue;
       return true;
     }
-    if (!quote && end.quote) {
-      literal_string = literal;
-      ampersand = false;
-    }
-    ampersand = ampersand || at_ampersand;
-    if (quote && !end.quote && quote != '`' && ampersand) {
-      if (strings < 32) {
-        *literal_strings |= (uint32_t)literal_string << strings;
-      }
-      strings++;
+    // The grammar reads a comment as one token.
+    if (!end.comment) {
+      pieces_step(&pieces, c, at_ampersand, literal, raw->literal);
     }
   }
 }
@@ -408,37 +586,28 @@ static bool interpolation_closes(TemplateLexer *raw, Context context, TSLexer *l
 // A string literal in an interpolation. The expression lexer reads the decoded text, where a
 // reference is the character it stands for (scanString in
 // packages/compiler/src/expression_parser/lexer.ts), so a reference can open, close or escape the
-// string, as in &quot;a&quot; or 'a&apos;. With `literal` the string starts where the parser decodes
-// no references.
+// string, as in &quot;a&quot; or 'a&apos;.
 typedef struct {
   // The quote, or 0 when no string literal starts here or it doesn't end.
   int32_t quote;
   // Whether a '&' takes part, as itself or as the start of a reference.
   bool ampersand;
-  // Whether a reference stands for a quote or a backslash.
-  bool reference;
 } StringLiteral;
 
-static StringLiteral scan_string_literal(TSLexer *lexer, bool literal) {
-  TemplateLexer raw = {.interpolation = true, .literal = literal};
-  bool ampersand = lexer->lookahead == '&';
-  int32_t quote = decode_character(&raw, lexer);
-  if (!is_quote(quote)) {
-    return (StringLiteral){0};
-  }
-  bool reference = ampersand;
+// The rest of the string literal after its opening quote, up to the closing one.
+static StringLiteral read_string_literal(TemplateLexer *raw, TSLexer *lexer, int32_t quote,
+                                         bool ampersand) {
   bool escaped = false;
   while (!lexer->eof(lexer)) {
     bool at_ampersand = lexer->lookahead == '&';
-    int32_t c = decode_character(&raw, lexer);
+    int32_t c = decode_character(raw, lexer);
     ampersand = ampersand || at_ampersand;
-    reference = reference || (at_ampersand && (is_quote(c) || c == '\\'));
     if (escaped) {
       escaped = false;
     } else if (c == '\\') {
       escaped = true;
     } else if (c == quote) {
-      return (StringLiteral){quote, ampersand, reference};
+      return (StringLiteral){quote, ampersand};
     }
   }
   return (StringLiteral){0};

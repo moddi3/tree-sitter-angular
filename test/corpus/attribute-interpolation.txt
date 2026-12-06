@@ -364,7 +364,8 @@ Character references in attribute values with interpolations
         (quoted_attribute_value
           (interpolation
             (expression
-              (template_string))))))
+              (template_string
+                (template_chars)))))))
     (end_tag
       (tag_name))))
 
