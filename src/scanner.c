@@ -44,6 +44,8 @@ enum TokenType {
   DECODED_REGULAR_EXPRESSION_PATTERN,
   UNBOUND_ATTRIBUTE_NAME,
   PENDING_END,
+  ICU_CASE_START,
+  ICU_CASE_END,
 };
 
 typedef struct {
@@ -239,7 +241,9 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
 }
 
 // Angular's tag name runs to whitespace, `>`, `<`, `/`, a quote, `=` or the end (isNameEnd in
-// ml_parser/lexer.ts). The scanner stores it in UTF-8 with ASCII letters upper-cased.
+// ml_parser/lexer.ts). The scanner stores it in UTF-8 with its case kept, as Angular does: only
+// `foreignObject` in that case stops namespace inheritance, and Angular matches an end tag to its
+// element by the exact name (_popContainer in ml_parser/parser.ts).
 static String scan_tag_name(TSLexer *lexer) {
   String tag_name = array_new();
 
@@ -250,7 +254,7 @@ static String scan_tag_name(TSLexer *lexer) {
       break;
     }
     if (c < 0x80) {
-      array_push(&tag_name, (char)(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c));
+      array_push(&tag_name, (char)c);
     } else {
       int extra = c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
       array_push(&tag_name, (char)(((0xFF << (7 - extra)) & 0xFF) | (c >> (6 * extra))));
@@ -464,18 +468,28 @@ static void pop_tag(Scanner *scanner) {
   tag_free(&popped_tag);
 }
 
+// Whether the tag's local name, the part after its prefix and colon (_consumePrefixAndName in
+// ml_parser/lexer.ts), is `foreignObject`, the only name whose tag definition stops namespace
+// inheritance (getHtmlTagDefinition in ml_parser/html_tags.ts).
 static bool is_foreign_object(const Tag *tag) {
-  return tag->type == CUSTOM && tag->custom_tag_name.size == 13 &&
-         memcmp(tag->custom_tag_name.contents, "FOREIGNOBJECT", 13) == 0;
+  if (tag->type != CUSTOM) {
+    return false;
+  }
+  const char *name = tag->custom_tag_name.contents;
+  const char *colon = memchr(name, ':', tag->custom_tag_name.size);
+  const char *local = colon ? colon + 1 : name;
+  unsigned length = tag->custom_tag_name.size - (unsigned)(local - name);
+  return length == 13 && memcmp(local, "foreignObject", 13) == 0;
 }
 
 // Angular puts an element in a namespace when its name has a prefix, when it is svg, math or
 // foreignObject, or when its parent is in one and is not foreignObject (_getPrefix in
-// ml_parser/parser.ts). No HTML tag definition applies to an element in a namespace.
+// ml_parser/parser.ts). An element at the top of an ICU case has no parent (_parseExpansionCase).
+// No HTML tag definition applies to an element in a namespace.
 static bool in_namespace(const Scanner *scanner, unsigned index) {
   for (unsigned i = index + 1; i-- > 0;) {
     const Tag *tag = &scanner->tags.contents[i];
-    if (i < index && is_foreign_object(tag)) {
+    if (tag->type == ICU_CASE || (i < index && is_foreign_object(tag))) {
       return false;
     }
     if (tag->type == SVG || tag->type == MATH || is_foreign_object(tag) ||
@@ -493,7 +507,10 @@ static bool void_element_open(const Scanner *scanner) {
 }
 
 static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_before_tag) {
-  Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
+  // A tag in an ICU case closes no element outside it (_parseExpansionCase in ml_parser/parser.ts).
+  Tag *parent = scanner->tags.size == 0 || array_back(&scanner->tags)->type == ICU_CASE
+                    ? NULL
+                    : array_back(&scanner->tags);
 
   bool is_closing_tag = false;
   if (lexer->lookahead == '/') {
@@ -522,7 +539,8 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_
 
     // Otherwise, dig deeper and queue implicit end tags (to be nice in
     // the case of malformed HTML)
-    for (unsigned i = scanner->tags.size; i > 0; i--) {
+    for (unsigned i = scanner->tags.size; i > 0 && scanner->tags.contents[i - 1].type != ICU_CASE;
+         i--) {
       if (scanner->tags.contents[i - 1].type == next_tag.type) {
         pop_tag(scanner);
         lexer->result_symbol = IMPLICIT_END_TAG;
@@ -1544,6 +1562,21 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   while (iswspace(lexer->lookahead) || lexer->lookahead == 0xA0) {
     skip(lexer);
     after_whitespace = true;
+  }
+
+  if (valid_symbols[ICU_CASE_START] && !valid_symbols[RAW_TEXT] && lexer->lookahead == '{') {
+    advance(lexer);
+    array_push(&scanner->tags, ((Tag){ICU_CASE, {0}}));
+    lexer->result_symbol = ICU_CASE_START;
+    return true;
+  }
+
+  if (valid_symbols[ICU_CASE_END] && !valid_symbols[RAW_TEXT] && lexer->lookahead == '}' &&
+      scanner->tags.size > 0 && array_back(&scanner->tags)->type == ICU_CASE) {
+    advance(lexer);
+    pop_tag(scanner);
+    lexer->result_symbol = ICU_CASE_END;
+    return true;
   }
 
   // Right after a binding's closing bracket, a `)` or `]` would go on with that binding's name, so

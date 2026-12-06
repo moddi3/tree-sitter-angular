@@ -125,6 +125,8 @@ typedef enum {
   // Angular's interpolation syntax
   INTERPOLATION,
   CONTROL_FLOW,
+  // The start of an ICU case, whose nodes have no parent outside it
+  ICU_CASE,
 
   CUSTOM,
 
@@ -270,13 +272,22 @@ static const TagType TAG_TYPES_THAT_CLOSE_PARAGRAPHS[] = {
     MAIN,    NAV,     OL,     P,          PRE,     SECTION, TABLE, UL,
 };
 
+// Angular looks up a tag definition by the name as written and then in lower case
+// (getHtmlTagDefinition in ml_parser/html_tags.ts), so HTML names match in any case.
 static TagType tag_type_for_name(const String *tag_name) {
   for (size_t i = 0; i < sizeof(TAG_TYPES_BY_TAG_NAME) / sizeof(TAG_TYPES_BY_TAG_NAME[0]); i++) {
     const TagMapEntry *entry = &TAG_TYPES_BY_TAG_NAME[i];
-    if (
-        strlen(entry->tag_name) == tag_name->size &&
-        memcmp(tag_name->contents, entry->tag_name, tag_name->size) == 0
-       ) {
+    if (strlen(entry->tag_name) != tag_name->size) {
+      continue;
+    }
+    unsigned j = 0;
+    while (j < tag_name->size &&
+           (tag_name->contents[j] >= 'a' && tag_name->contents[j] <= 'z'
+                ? tag_name->contents[j] - 'a' + 'A'
+                : tag_name->contents[j]) == entry->tag_name[j]) {
+      j++;
+    }
+    if (j == tag_name->size) {
       return entry->tag_type;
     }
   }
