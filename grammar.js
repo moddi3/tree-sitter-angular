@@ -419,6 +419,7 @@ module.exports = grammar(HTML, {
       $._raw_escape,
       $._template_substitution_start,
       $._decoded_regular_expression_pattern,
+      $._unbound_attribute_name,
     ]),
 
   rules: {
@@ -1406,7 +1407,7 @@ module.exports = grammar(HTML, {
 
     _normal_attribute: ($) =>
       seq(
-        $.attribute_name,
+        choice($.attribute_name, alias($._unbound_attribute_name, $.attribute_name)),
         optional(seq('=', $._attribute_value)),
       ),
 
