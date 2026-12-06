@@ -892,9 +892,13 @@ static bool scan_reference_string_piece(Scanner *scanner, TSLexer *lexer) {
 // The pattern of a regular expression where Angular decodes references, up to the '/' that ends it
 // outside a class. The expression lexer reads the decoded text, where a reference can write any
 // character (scanRegex in packages/compiler/src/expression_parser/lexer.ts), and a line break
-// doesn't end the pattern. In an interpolation the pattern can't hold the "}}" that ends it.
+// doesn't end the pattern. In an interpolation the pattern can't hold the "}}" that ends it, and a
+// pattern that holds a '&' takes the parser's state at its start from literal_strings.
 static bool scan_regular_expression_pattern(Scanner *scanner, TSLexer *lexer) {
-  TemplateLexer raw = {.interpolation = in_interpolation(scanner)};
+  bool interpolation = in_interpolation(scanner);
+  TemplateLexer raw = {.interpolation = interpolation,
+                       .literal = interpolation && scanner->literal_strings & 1};
+  bool ampersand = false;
   bool escaped = false;
   bool in_class = false;
   int32_t previous = 0;
@@ -904,8 +908,9 @@ static bool scan_regular_expression_pattern(Scanner *scanner, TSLexer *lexer) {
     if (lexer->eof(lexer)) {
       return false;
     }
+    ampersand = ampersand || at_reference(&raw, lexer);
     int32_t c = decode_character(&raw, lexer);
-    if (raw.interpolation && previous == '}' && c == '}') {
+    if (interpolation && previous == '}' && c == '}') {
       return false;
     }
     if (escaped) {
@@ -917,7 +922,13 @@ static bool scan_regular_expression_pattern(Scanner *scanner, TSLexer *lexer) {
     } else if (c == ']') {
       in_class = false;
     } else if (c == '/' && !in_class) {
-      return previous != 0;
+      if (previous == 0) {
+        return false;
+      }
+      if (interpolation && ampersand) {
+        scanner->literal_strings >>= 1;
+      }
+      return true;
     }
     previous = c;
   }
