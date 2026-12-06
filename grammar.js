@@ -223,6 +223,10 @@ module.exports = grammar(HTML, {
       $._double_quoted_binding_start,
       $._single_quoted_binding_start,
       $._empty_attribute_value,
+      $._double_quoted_value_text,
+      $._single_quoted_value_text,
+      $._unquoted_value_text,
+      $._brace_before_entity,
     ]),
 
   rules: {
@@ -257,7 +261,7 @@ module.exports = grammar(HTML, {
     _unnamed_attribute: ($) => seq(alias(token(prec(-1, '=')), '='), $._attribute_value),
     // _consumeAttributeValue: a quoted value, or an unquoted one up to isNameEnd, which may be empty.
     _attribute_value: ($) =>
-      choice($.attribute_value, $.quoted_attribute_value, $._empty_attribute_value),
+      choice($._unquoted_attribute_value, $.quoted_attribute_value, $._empty_attribute_value),
     attribute_value: (_) => /[^<>"'=\/\t-\x20\xA0]+/,
     _tag_comment: (_) =>
       token(prec(1, choice(seq('//', /[^\r\n]*/), seq('/*', /[^*]*\*+([^/*][^*]*\*+)*/, '/')))),
@@ -1001,6 +1005,50 @@ module.exports = grammar(HTML, {
             optional(seq(optional(':'), field('value', $._any_expression))),
           ),
         ),
+      ),
+
+    // A plain attribute value with interpolations in it, which Angular turns into a property
+    // binding (_consumeAttributeValue in its lexer, then parsePropertyInterpolation). Neighboring
+    // text tokens make one attribute_value, as in Angular's lexer (scan_attribute_value).
+    quoted_attribute_value: ($) =>
+      choice(
+        seq(
+          "'",
+          repeat(
+            choice(
+              alias(prec.right(repeat1($._single_quoted_value_text)), $.attribute_value),
+              $.entity,
+              $.interpolation,
+              $._brace_before_entity,
+            ),
+          ),
+          "'",
+        ),
+        seq(
+          '"',
+          repeat(
+            choice(
+              alias(prec.right(repeat1($._double_quoted_value_text)), $.attribute_value),
+              $.entity,
+              $.interpolation,
+              $._brace_before_entity,
+            ),
+          ),
+          '"',
+        ),
+      ),
+
+    _unquoted_attribute_value: ($) =>
+      seq(
+        repeat1(
+          choice(
+            alias(prec.right(repeat1($._unquoted_value_text)), $.attribute_value),
+            $.entity,
+            $.interpolation,
+            $._brace_before_entity,
+          ),
+        ),
+        $._unquoted_value_end,
       ),
     // getDirectiveBoundTarget gives no value at the end of the input, even after a `:`.
     _unquoted_key_without_value: ($) =>
