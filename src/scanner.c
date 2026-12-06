@@ -463,6 +463,10 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
   if (lexer->lookahead == '/') {
     is_closing_tag = true;
     advance(lexer);
+    // Angular skips whitespace between `</` and the name (_consumeTagClose in ml_parser/lexer.ts).
+    while ((lexer->lookahead >= '\t' && lexer->lookahead <= ' ') || lexer->lookahead == 0xA0) {
+      advance(lexer);
+    }
   }
 
   String tag_name = scan_tag_name(lexer);
