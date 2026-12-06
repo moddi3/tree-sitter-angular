@@ -319,3 +319,88 @@ A void element stays open across a doctype, which Angular skips
       (text))
     (end_tag
       (tag_name))))
+
+=======================================================================
+HTML tag rules apply inside a prefixed foreignObject and in an ICU case
+=======================================================================
+
+<svg><svg:foreignObject><p><div>x</div></svg:foreignObject></svg>
+<svg>{count, plural, other {<p><div>x</div>}}<circle /></svg>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name)))
+      (element
+        (start_tag
+          (tag_name))
+        (text)
+        (end_tag
+          (tag_name)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name)))
+  (element
+    (start_tag
+      (tag_name))
+    (icu_expression
+      (expression
+        (identifier))
+      (icu_clause)
+      (icu_case
+        (icu_category)
+        (element
+          (start_tag
+            (tag_name)))
+        (element
+          (start_tag
+            (tag_name))
+          (text)
+          (end_tag
+            (tag_name)))))
+    (element
+      (self_closing_tag
+        (tag_name)))
+    (end_tag
+      (tag_name))))
+
+========================================================
+A foreignobject in lower case stays in the svg namespace
+========================================================
+
+<svg><foreignobject><p>a<div>b</div></p></foreignobject></svg>
+
+---
+
+(document
+  (element
+    (start_tag
+      (tag_name))
+    (element
+      (start_tag
+        (tag_name))
+      (element
+        (start_tag
+          (tag_name))
+        (text)
+        (element
+          (start_tag
+            (tag_name))
+          (text)
+          (end_tag
+            (tag_name)))
+        (end_tag
+          (tag_name)))
+      (end_tag
+        (tag_name)))
+    (end_tag
+      (tag_name))))
