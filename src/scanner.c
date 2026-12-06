@@ -998,6 +998,14 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   case '}':
     if (valid_symbols[INTERPOLATION_END]) {
       return scan_interpolation_end(scanner, lexer, pending);
+    } else if (valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[RAW_TEXT] && scanner->tags.size > 0) {
+      // Outside an interpolation, a `}` ends a block or an ICU case. Angular closes the elements
+      // still open in a block at its end (_consumeBlockClose and _popContainer in
+      // ml_parser/parser.ts), and builds a case's nodes apart, so its end closes them too
+      // (_parseExpansionCase).
+      pop_tag(scanner);
+      lexer->result_symbol = IMPLICIT_END_TAG;
+      return true;
     }
     break;
 
