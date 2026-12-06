@@ -2,26 +2,18 @@
 
 #include <string.h>
 
+// Angular's void elements come first (getHtmlTagDefinition in ml_parser/html_tags.ts).
 typedef enum {
   AREA,
   BASE,
-  BASEFONT,
-  BGSOUND,
   BR,
   COL,
-  COMMAND,
   EMBED,
-  FRAME,
   HR,
-  IMAGE,
   IMG,
   INPUT,
-  ISINDEX,
-  KEYGEN,
   LINK,
-  MENUITEM,
   META,
-  NEXTID,
   PARAM,
   SOURCE,
   TRACK,
@@ -151,26 +143,17 @@ typedef struct {
   String custom_tag_name;
 } Tag;
 
-const TagMapEntry TAG_TYPES_BY_TAG_NAME[126] = {
+const TagMapEntry TAG_TYPES_BY_TAG_NAME[] = {
     {"AREA", AREA},
     {"BASE", BASE},
-    {"BASEFONT", BASEFONT},
-    {"BGSOUND", BGSOUND},
     {"BR", BR},
     {"COL", COL},
-    {"COMMAND", COMMAND},
     {"EMBED", EMBED},
-    {"FRAME", FRAME},
     {"HR", HR},
-    {"IMAGE", IMAGE},
     {"IMG", IMG},
     {"INPUT", INPUT},
-    {"ISINDEX", ISINDEX},
-    {"KEYGEN", KEYGEN},
     {"LINK", LINK},
-    {"MENUITEM", MENUITEM},
     {"META", META},
-    {"NEXTID", NEXTID},
     {"PARAM", PARAM},
     {"SOURCE", SOURCE},
     {"TRACK", TRACK},
@@ -288,7 +271,7 @@ static const TagType TAG_TYPES_NOT_ALLOWED_IN_PARAGRAPHS[] = {
 };
 
 static TagType tag_type_for_name(const String *tag_name) {
-  for (int i = 0; i < 126; i++) {
+  for (size_t i = 0; i < sizeof(TAG_TYPES_BY_TAG_NAME) / sizeof(TAG_TYPES_BY_TAG_NAME[0]); i++) {
     const TagMapEntry *entry = &TAG_TYPES_BY_TAG_NAME[i];
     if (
         strlen(entry->tag_name) == tag_name->size &&
