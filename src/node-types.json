@@ -1904,11 +1904,6 @@
     }
   },
   {
-    "type": "icu_clause",
-    "named": true,
-    "fields": {}
-  },
-  {
     "type": "icu_expression",
     "named": true,
     "fields": {},
@@ -3782,6 +3777,10 @@
     "named": true
   },
   {
+    "type": "icu_clause",
+    "named": true
+  },
+  {
     "type": "identifier",
     "named": true
   },
@@ -3800,10 +3799,6 @@
   {
     "type": "pipe_operator",
     "named": true
-  },
-  {
-    "type": "plural",
-    "named": false
   },
   {
     "type": "prefetch_keyword",
@@ -3827,10 +3822,6 @@
   },
   {
     "type": "s",
-    "named": false
-  },
-  {
-    "type": "select",
     "named": false
   },
   {
