@@ -41,6 +41,7 @@ enum TokenType {
   RAW_TEMPLATE_CHARS,
   RAW_ESCAPE,
   TEMPLATE_SUBSTITUTION_START,
+  REFERENCE_TEMPLATE_END,
   DECODED_REGULAR_EXPRESSION_PATTERN,
   UNBOUND_ATTRIBUTE_NAME,
   PENDING_END,
@@ -1064,9 +1065,11 @@ static bool scan_escape(Scanner *scanner, TSLexer *lexer, bool verbatim) {
 // starts a "${" shows only after it. When a reference follows a '$' that the token's end can no
 // longer come right after, and that reference ends the characters, the token ends before the '$'
 // and the next one starts there. A "${" that a reference writes is a token of its own, so the
-// segment's last token comes from here even when the segment has no characters. In an
-// interpolation, the segment's first token takes the parser's state from literal_strings when the
-// segment holds a '&', and each later token goes on from where the last one ended.
+// segment's last token comes from here even when the segment has no characters. So is a closing
+// backtick that a reference writes, because whether it decodes depends on the parser's state, which
+// only these tokens track. In an interpolation, the segment's first token takes the parser's state
+// from literal_strings when the segment holds a '&', and each later token goes on from where the
+// last one ended.
 static bool scan_template_piece(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
                                 bool verbatim) {
   bool interpolation = in_interpolation(scanner);
@@ -1082,8 +1085,9 @@ static bool scan_template_piece(Scanner *scanner, TSLexer *lexer, const bool *va
   // After a '$' whose role is still open, and whether the token's end is marked after it.
   bool dollar = false;
   bool dollar_marked = false;
-  // Whether a reference writes the '$' or the '{' of the "${" that ends the segment.
+  // Whether a reference writes the '$' or the '{' of the "${" that ends the segment, or the backtick.
   bool reference_substitution = false;
+  bool reference_backtick = false;
   // Whether the segment goes on after the token, and the parser's state at the token's end.
   bool goes_on = false;
   bool literal = raw.literal;
@@ -1114,6 +1118,7 @@ static bool scan_template_piece(Scanner *scanner, TSLexer *lexer, const bool *va
     bool after_dollar = dollar;
     bool at_ampersand = at_reference(&raw, lexer);
     step = template_segment_step(&segment, decode_character(&raw, lexer), at_ampersand);
+    reference_backtick = step == SEGMENT_END_BACKTICK && at_ampersand;
     dollar = false;
     if (step == SEGMENT_END_SUBSTITUTION) {
       reference_substitution = segment.dollar_ampersand || at_ampersand;
@@ -1149,6 +1154,7 @@ static bool scan_template_piece(Scanner *scanner, TSLexer *lexer, const bool *va
       for (unsigned i = 0; i < 2 && !lexer->eof(lexer); i++) {
         at_ampersand = at_reference(&raw, lexer);
         step = template_segment_step(&segment, decode_character(&raw, lexer), at_ampersand);
+        reference_backtick = step == SEGMENT_END_BACKTICK && at_ampersand;
         if (step != SEGMENT_DOLLAR) {
           break;
         }
@@ -1169,6 +1175,16 @@ static bool scan_template_piece(Scanner *scanner, TSLexer *lexer, const bool *va
       continue;
     }
     empty = false;
+  }
+  if (reference_backtick && empty) {
+    if (!valid_symbols[REFERENCE_TEMPLATE_END]) {
+      return false;
+    }
+    lexer->mark_end(lexer);
+    lexer->result_symbol = REFERENCE_TEMPLATE_END;
+    empty = false;
+  } else if (reference_backtick) {
+    goes_on = true;
   }
   if (reference_substitution && empty) {
     if (!valid_symbols[TEMPLATE_SUBSTITUTION_START]) {
