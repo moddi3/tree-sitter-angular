@@ -919,11 +919,14 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       advance(lexer);
       lexer->mark_end(lexer);
       lexer->result_symbol = CONTROL_FLOW_START;
-      if (pending_text && !block_follows(lexer)) {
+      if (block_follows(lexer)) {
+        return true;
+      }
+      if (pending_text) {
         lexer->mark_end(lexer);
         return scan_pending_text(scanner, lexer, pending, valid_symbols, true);
       }
-      return true;
+      return false;
     }
     break;
 
