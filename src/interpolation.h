@@ -63,21 +63,30 @@ static bool block_follows(TSLexer *lexer) {
 // whitespace where the template lexer reads it.
 #define WHITESPACE_REFERENCE 0xFFFE
 
-// The references that matter here: the braces, the quotes, the backslash of an escape, the slash
-// of a comment, the `$` of a template substitution, the brackets of a class in a regular
-// expression and whitespace. These are every name in Angular's NAMED_ENTITIES for those
-// characters. A numeric reference can also write the `u` and the hex digits of a unicode escape,
-// which no name in NAMED_ENTITIES stands for.
+// What a reference to any other ASCII character stands for: CODE_REFERENCE plus the character.
+// Only the tokens of the expression lexer read it as that character (pieces_step), as in
+// "a &amp;&amp; /'/". The value lies past Unicode, so no character of the input and no other check
+// takes it for one.
+#define CODE_REFERENCE 0x110000
+
+// Every name in Angular's NAMED_ENTITIES for an ASCII character or for U+00A0
+// (significant_character tells what each stands for here).
 static const struct {
   const char *name;
   int32_t character;
 } SIGNIFICANT_REFERENCES[] = {
-    {"lbrace", '{'}, {"lcub", '{'}, {"rbrace", '}'},  {"rcub", '}'},  {"quot", '"'},
-    {"QUOT", '"'},   {"apos", '\''}, {"grave", '`'},  {"DiacriticalGrave", '`'},
-    {"bsol", '\\'},  {"sol", '/'},   {"dollar", '$'}, {"lbrack", '['}, {"lsqb", '['},
-    {"rbrack", ']'}, {"rsqb", ']'},  {"Tab", WHITESPACE_REFERENCE},
-    {"NewLine", WHITESPACE_REFERENCE}, {"nbsp", WHITESPACE_REFERENCE},
-    {"NonBreakingSpace", WHITESPACE_REFERENCE},
+    {"Tab", '\t'},     {"NewLine", '\n'},  {"excl", '!'},          {"quot", '"'},
+    {"QUOT", '"'},     {"num", '#'},       {"dollar", '$'},        {"percnt", '%'},
+    {"amp", '&'},      {"AMP", '&'},       {"apos", '\''},         {"lpar", '('},
+    {"rpar", ')'},     {"ast", '*'},       {"midast", '*'},        {"plus", '+'},
+    {"comma", ','},    {"period", '.'},    {"sol", '/'},           {"colon", ':'},
+    {"semi", ';'},     {"lt", '<'},        {"LT", '<'},            {"equals", '='},
+    {"gt", '>'},       {"GT", '>'},        {"quest", '?'},         {"commat", '@'},
+    {"lbrack", '['},   {"lsqb", '['},      {"bsol", '\\'},         {"rbrack", ']'},
+    {"rsqb", ']'},     {"Hat", '^'},       {"lowbar", '_'},        {"UnderBar", '_'},
+    {"grave", '`'},    {"DiacriticalGrave", '`'}, {"lbrace", '{'}, {"lcub", '{'},
+    {"verbar", '|'},   {"vert", '|'},      {"VerticalLine", '|'},  {"rbrace", '}'},
+    {"rcub", '}'},     {"nbsp", 0xA0},     {"NonBreakingSpace", 0xA0},
 };
 
 static int hex_value(int32_t c) {
@@ -87,15 +96,19 @@ static int hex_value(int32_t c) {
   return -1;
 }
 
+// What a reference to the code point stands for. The braces, the quotes, the backslash of an
+// escape, the slash of a comment, the `$` of a template substitution, the brackets of a class in a
+// regular expression, and the `u` and the hex digits of a unicode escape stand for themselves.
 static int32_t significant_character(uint32_t code_point) {
   int32_t c = (int32_t)code_point;
   if (code_point <= ' ' || code_point == 0xA0) {
     return WHITESPACE_REFERENCE;
   }
-  return c == '{' || c == '}' || is_quote(c) || c == '\\' || c == '/' || c == '$' || c == '[' ||
-                 c == ']' || c == 'u' || hex_value(c) >= 0
-             ? c
-             : OTHER_CHARACTER;
+  if (c == '{' || c == '}' || is_quote(c) || c == '\\' || c == '/' || c == '$' || c == '[' ||
+      c == ']' || c == 'u' || hex_value(c) >= 0) {
+    return c;
+  }
+  return code_point < 128 ? CODE_REFERENCE + c : OTHER_CHARACTER;
 }
 
 typedef struct {
@@ -161,7 +174,7 @@ static Reference read_reference(TSLexer *lexer, bool in_interpolation) {
     for (unsigned i = 0;
          fits && i < sizeof(SIGNIFICANT_REFERENCES) / sizeof(SIGNIFICANT_REFERENCES[0]); i++) {
       if (strcmp(name, SIGNIFICANT_REFERENCES[i].name) == 0) {
-        reference.character = SIGNIFICANT_REFERENCES[i].character;
+        reference.character = significant_character(SIGNIFICANT_REFERENCES[i].character);
       }
     }
     return reference;
@@ -471,13 +484,110 @@ static bool read_escape(TemplateLexer *raw, TSLexer *lexer, TemplateSegment *seg
   return true;
 }
 
-// Finds the pieces in the decoded characters of an expression, as the expression lexer reads them:
-// strings, template literals and their substitutions. It doesn't tell regular expressions apart.
+#define MAX_KEYWORD_LENGTH 10
+
+// Where code is for a '/': isStartOfRegex in packages/compiler/src/expression_parser/lexer.ts starts
+// a regular expression first, after an operator, '(', '[', ',' or ':', and after a '!' that
+// negates, which is one that follows no identifier, ')' or ']'.
+typedef enum {
+  BEFORE_OPERAND,
+  // After an identifier, ')' or ']'.
+  AFTER_NAME,
+  // After any other token, such as a keyword, a number, a string or a regular expression.
+  AFTER_OTHER,
+} CodePosition;
+
+// The tokens of code as the expression lexer reads them, as far as a '/' needs them.
 typedef struct {
-  // The quote of the open string literal, '`' in template characters, 0 in code, or -1 past the
-  // deepest substitution, where the rest queues nothing.
+  CodePosition position;
+  // In an identifier, a keyword, a number, a private name or regular expression flags, of which
+  // only the first two start with a name character.
+  bool in_word;
+  bool name_start;
+  unsigned word_length;
+  char word[MAX_KEYWORD_LENGTH];
+  // The '.' characters just before, for "...".
+  unsigned dots;
+} CodeTokens;
+
+static bool is_identifier_part(int32_t c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+         c == '$';
+}
+
+// KEYWORDS in packages/compiler/src/expression_parser/lexer.ts.
+static bool is_keyword(const CodeTokens *code) {
+  static const char *const KEYWORDS[] = {"var",    "let",  "as", "null",      "undefined",
+                                         "true",   "false", "if", "else",      "this",
+                                         "typeof", "void",  "in", "instanceof"};
+  for (unsigned i = 0; i < sizeof(KEYWORDS) / sizeof(KEYWORDS[0]); i++) {
+    if (strlen(KEYWORDS[i]) == code->word_length &&
+        memcmp(KEYWORDS[i], code->word, code->word_length) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void start_word(CodeTokens *code, bool name_start) {
+  code->in_word = true;
+  code->name_start = name_start;
+  code->word_length = 0;
+}
+
+// Takes the next character of code and says whether it starts a regular expression. A string or
+// template literal that a quote starts counts as one token after it.
+static bool code_step(CodeTokens *code, int32_t c) {
+  if (code->in_word && is_identifier_part(c)) {
+    if (code->word_length < MAX_KEYWORD_LENGTH) {
+      code->word[code->word_length] = (char)c;
+    }
+    if (code->word_length <= MAX_KEYWORD_LENGTH) {
+      code->word_length++;
+    }
+    return false;
+  }
+  if (code->in_word) {
+    code->in_word = false;
+    code->position = code->name_start && !is_keyword(code) ? AFTER_NAME : AFTER_OTHER;
+  }
+  code->dots = c == '.' ? code->dots + 1 : 0;
+  if (c <= ' ' || c == 0xA0 || c == WHITESPACE_REFERENCE) {
+    return false;
+  }
+  if (is_identifier_part(c) || c == '#') {
+    start_word(code, c != '#' && !(c >= '0' && c <= '9'));
+    if (c != '#') {
+      code->word[code->word_length++] = (char)c;
+    }
+    return false;
+  }
+  CodePosition before = code->position;
+  if (c == '/' && before == BEFORE_OPERAND) {
+    return true;
+  }
+  if (c == '!') {
+    code->position = before == AFTER_NAME ? AFTER_OTHER : BEFORE_OPERAND;
+  } else if (c == ')' || c == ']') {
+    code->position = AFTER_NAME;
+  } else if (c == '.') {
+    code->position = code->dots == 3 ? BEFORE_OPERAND : AFTER_OTHER;
+  } else {
+    code->position = c < 128 && strchr("+-*/%^?<>=&|([,:", (int)c) ? BEFORE_OPERAND : AFTER_OTHER;
+  }
+  return false;
+}
+
+// Finds the pieces in the decoded characters of an expression, as the expression lexer reads them:
+// strings, template literals and their substitutions, apart from regular expressions.
+typedef struct {
+  // The quote of the open string literal, '`' in template characters, '/' in a regular expression,
+  // 0 in code, or -1 past the deepest substitution, where the rest queues nothing.
   int32_t quote;
   bool escaped;
+  // In a character class of the regular expression.
+  bool in_class;
+  CodeTokens code;
   // Whether the open string literal holds a '&'.
   bool ampersand;
   // The start state of the open piece.
@@ -507,6 +617,9 @@ static void open_segment(Pieces *pieces, bool literal) {
 // after it.
 static void pieces_step(Pieces *pieces, int32_t c, bool at_ampersand, bool literal_before,
                         bool literal_after) {
+  if (c >= CODE_REFERENCE) {
+    c -= CODE_REFERENCE;
+  }
   if (pieces->quote == '`') {
     SegmentStep step = template_segment_step(&pieces->segment, c, at_ampersand);
     if (step == SEGMENT_END_BACKTICK || step == SEGMENT_END_SUBSTITUTION) {
@@ -516,11 +629,25 @@ static void pieces_step(Pieces *pieces, int32_t c, bool at_ampersand, bool liter
       pieces->quote = 0;
     }
     if (step == SEGMENT_END_SUBSTITUTION) {
+      // "${" is an operator token.
+      pieces->code.position = BEFORE_OPERAND;
       if (pieces->depth == MAX_SUBSTITUTION_DEPTH) {
         pieces->quote = -1;
       } else {
         pieces->braces[pieces->depth++] = 0;
       }
+    }
+  } else if (pieces->quote == '/') {
+    // scanRegex, with the flags after it as a word.
+    if (pieces->escaped) {
+      pieces->escaped = false;
+    } else if (c == '\\') {
+      pieces->escaped = true;
+    } else if (c == '[' || c == ']') {
+      pieces->in_class = c == '[';
+    } else if (c == '/' && !pieces->in_class) {
+      pieces->quote = 0;
+      start_word(&pieces->code, false);
     }
   } else if (pieces->quote > 0) {
     pieces->ampersand = pieces->ampersand || at_ampersand;
@@ -535,7 +662,11 @@ static void pieces_step(Pieces *pieces, int32_t c, bool at_ampersand, bool liter
       pieces->quote = 0;
     }
   } else if (pieces->quote == 0) {
-    if (c == '"' || c == '\'') {
+    if (code_step(&pieces->code, c)) {
+      pieces->quote = '/';
+      pieces->escaped = false;
+      pieces->in_class = false;
+    } else if (c == '"' || c == '\'') {
       pieces->quote = c;
       pieces->escaped = false;
       pieces->ampersand = at_ampersand;
