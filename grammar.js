@@ -645,8 +645,142 @@ module.exports = grammar(HTML, {
         prec(1, $.animation_binding),
         prec(1, $.event_binding),
         prec(1, $.structural_directive),
+        $._canonical_binding,
         $._normal_attribute, // <-- This needs to be hidden from syntax tree
       ),
+
+    // Angular's BIND_NAME_REGEXP: bind-x is [x], on-x is (x), bindon-x is [(x)] and @x is [@x].
+    _canonical_binding: ($) =>
+      choice(
+        alias($._canonical_property_binding, $.property_binding),
+        alias($._canonical_event_binding, $.event_binding),
+        alias($._canonical_two_way_binding, $.two_way_binding),
+        alias($._canonical_animation_binding, $.animation_binding),
+      ),
+    _canonical_property_binding: ($) =>
+      seq(
+        token(prec(1, 'bind-')),
+        choice(
+          alias($._canonical_property_name, $.binding_name),
+          alias($._canonical_class_binding, $.class_binding),
+          alias($._canonical_class_colon_name, $.binding_name),
+        ),
+        optional($._binding_assignment),
+      ),
+    _canonical_event_binding: ($) =>
+      seq(
+        token(prec(1, 'on-')),
+        alias($._canonical_event_name, $.binding_name),
+        $._binding_assignment,
+      ),
+    _canonical_two_way_binding: ($) =>
+      seq(
+        token(prec(1, 'bindon-')),
+        alias($._canonical_property_name, $.binding_name),
+        $._binding_assignment,
+      ),
+    _canonical_animation_binding: ($) =>
+      choice(
+        seq(
+          choice(token(prec(1, 'bind-@')), token(prec(1, '@'))),
+          optional(alias($._canonical_dot, '.')),
+          alias($._canonical_name, $.binding_name),
+          optional(field('trigger', $._binding_assignment)),
+        ),
+        seq(token(prec(1, 'on-@')), alias($._canonical_name, $.binding_name), $._binding_assignment),
+      ),
+
+    // The prefix and the name are one HTML attribute name, which ends only where isNameEnd says, so
+    // each part follows the one before it directly and ranks above an attribute name there. The
+    // binding parser splits a name only at dots, so a colon stays in it (binding_parser.ts).
+    _canonical_name: ($) =>
+      seq(
+        alias($._canonical_identifier, $.identifier),
+        repeat(
+          choice(
+            alias($._canonical_dot, '.'),
+            alias($._canonical_colon, ':'),
+            alias($._canonical_identifier, $.identifier),
+          ),
+        ),
+      ),
+    _canonical_property_name: ($) => choice($._canonical_name, $._canonical_style_name),
+    // In style.<name>.<unit>, the second part is the property and the third its unit, whatever it
+    // is (createBoundElementProperty in binding_parser.ts).
+    _canonical_style_name: ($) => {
+      const dot = alias($._canonical_dot, '.');
+      const colon = alias($._canonical_colon, ':');
+      const identifier = alias($._canonical_identifier, $.identifier);
+      const parts = repeat(choice(dot, colon, identifier));
+      return seq(
+        alias(token.immediate(prec(1, 'style')), $.identifier),
+        optional(
+          choice(
+            seq(colon, parts),
+            seq(
+              dot,
+              repeat(choice(colon, identifier)),
+              optional(
+                seq(
+                  dot,
+                  optional(field('unit', alias($._canonical_style_unit, $.style_unit))),
+                  optional(seq(choice(dot, colon), parts)),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+    // The event's target is the text before the first colon (splitAtColon in
+    // parseEventListenerName, binding_parser.ts).
+    _canonical_event_name: ($) =>
+      choice(
+        $._canonical_dotted_name,
+        seq(
+          optional(field('target', $._canonical_dotted_name)),
+          alias($._canonical_colon, ':'),
+          optional($._canonical_dotted_name),
+          repeat(seq(alias($._canonical_colon, ':'), optional($._canonical_dotted_name))),
+        ),
+      ),
+    _canonical_dotted_name: ($) =>
+      seq(
+        alias($._canonical_identifier, $.identifier),
+        repeat(choice(alias($._canonical_dot, '.'), alias($._canonical_identifier, $.identifier))),
+      ),
+    // Outside square brackets the class name ends where the attribute name does (isNameEnd in
+    // lexer.ts), and the binding parser keeps everything after `class.` (binding_parser.ts).
+    _canonical_class_binding: ($) =>
+      seq(
+        alias(token.immediate(prec(1, 'class')), $.identifier),
+        optional(
+          seq(
+            alias($._canonical_dot, '.'),
+            optional(alias($._canonical_class_name, $.class_name)),
+          ),
+        ),
+      ),
+    // In bind-class:x the first part is class:x, so it is a property name and no class binding.
+    _canonical_class_colon_name: ($) =>
+      seq(
+        alias(token.immediate(prec(1, 'class')), $.identifier),
+        alias($._canonical_colon, ':'),
+        repeat(
+          choice(
+            alias($._canonical_dot, '.'),
+            alias($._canonical_colon, ':'),
+            alias($._canonical_identifier, $.identifier),
+          ),
+        ),
+      ),
+    _canonical_class_name: (_) => token.immediate(prec(1, /[^<>"'=\/\t-\x20\xA0]+/)),
+    _canonical_style_unit: (_) => token.immediate(prec(1, /[^<>"'=\/\t-\x20\xA0.]+/)),
+    _canonical_identifier: (_) => token.immediate(prec(1, /[^<>"'=\/\t-\x20\xA0.:]+/)),
+    _canonical_dot: (_) => token.immediate(prec(1, '.')),
+    _canonical_colon: (_) => token.immediate(prec(1, ':')),
+    // In bind-attr.x the dot continues the name, ahead of an attribute name that starts with one.
+    _binding_name_dot: (_) => token(prec(1, '.')),
 
     // ---------- Structural Directives ---------
     structural_directive: ($) =>
@@ -880,7 +1014,7 @@ module.exports = grammar(HTML, {
     _template_binding_key: (_) =>
       token(/[a-zA-Z_$][a-zA-Z0-9_$]*(-[a-zA-Z_$][a-zA-Z0-9_$]*)*/),
 
-    binding_identifier: () => /[-a-zA-Z_\$][-a-zA-Z0-9_\$]*/,
+    binding_identifier: () => /[-_$\p{L}\p{M}\p{N}]+/,
     binding_name: ($) => $._binding_primitive,
     // Every segment of a dotted name is a child of binding_name, so one query pattern selects each
     // segment of (keydown.control.alt.shift.enter) the same way.
@@ -889,10 +1023,12 @@ module.exports = grammar(HTML, {
         alias($.binding_identifier, $.identifier),
         repeat(
           seq(
-            '.',
+            alias($._binding_name_dot, '.'),
             choice(alias($.binding_identifier, $.identifier), field('unit', $.style_unit)),
           ),
         ),
+        // [title.] names the property `title.`.
+        optional(alias($._binding_name_dot, '.')),
       ),
 
     // The target is the text before the first colon, and the event name keeps any later colon
@@ -909,7 +1045,10 @@ module.exports = grammar(HTML, {
       ),
 
     class_binding: ($) =>
-      seq(alias('class', $.identifier), optional(seq('.', $.class_name))),
+      seq(
+        alias('class', $.identifier),
+        optional(seq(alias($._binding_name_dot, '.'), $.class_name)),
+      ),
 
     class_name: () =>
       token(

@@ -1,5 +1,15 @@
 [
   {
+    "type": ".",
+    "named": false,
+    "fields": {}
+  },
+  {
+    "type": ":",
+    "named": false,
+    "fields": {}
+  },
+  {
     "type": "animation_binding",
     "named": true,
     "fields": {
@@ -4688,6 +4698,18 @@
     "named": true
   },
   {
+    "type": "bind-",
+    "named": false
+  },
+  {
+    "type": "bind-@",
+    "named": false
+  },
+  {
+    "type": "bindon-",
+    "named": false
+  },
+  {
     "type": "class_name",
     "named": true
   },
@@ -4742,6 +4764,14 @@
   {
     "type": "number",
     "named": true
+  },
+  {
+    "type": "on-",
+    "named": false
+  },
+  {
+    "type": "on-@",
+    "named": false
   },
   {
     "type": "pipe_operator",
