@@ -99,6 +99,10 @@
               "name": "erroneous_end_tag"
             }
           ]
+        },
+        {
+          "type": "SYMBOL",
+          "name": "processing_instruction"
         }
       ]
     },
@@ -6392,6 +6396,10 @@
     {
       "type": "SYMBOL",
       "name": "_reference_template_string"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "processing_instruction"
     }
   ],
   "inline": [],

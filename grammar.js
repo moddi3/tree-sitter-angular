@@ -194,6 +194,7 @@ module.exports = grammar(HTML, {
       $._unquoted_value_end,
       $._reference_string,
       $._reference_template_string,
+      $.processing_instruction,
     ]),
 
   rules: {
@@ -204,6 +205,7 @@ module.exports = grammar(HTML, {
         prec(1, $.interpolation),
         prec(1, $._any_statement),
         original,
+        $.processing_instruction,
       ),
 
     // Angular makes an entity only when `;` ends it (_consumeEntity), so `&amp` without one is text.

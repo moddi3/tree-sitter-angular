@@ -1276,6 +1276,10 @@
           "named": true
         },
         {
+          "type": "processing_instruction",
+          "named": true
+        },
+        {
           "type": "script_element",
           "named": true
         },
@@ -1405,6 +1409,10 @@
         },
         {
           "type": "let_statement",
+          "named": true
+        },
+        {
+          "type": "processing_instruction",
           "named": true
         },
         {
@@ -1966,6 +1974,10 @@
         },
         {
           "type": "let_statement",
+          "named": true
+        },
+        {
+          "type": "processing_instruction",
           "named": true
         },
         {
@@ -3006,6 +3018,10 @@
           "named": true
         },
         {
+          "type": "processing_instruction",
+          "named": true
+        },
+        {
           "type": "script_element",
           "named": true
         },
@@ -3983,6 +3999,10 @@
   },
   {
     "type": "prefetch_keyword",
+    "named": true
+  },
+  {
+    "type": "processing_instruction",
     "named": true
   },
   {
