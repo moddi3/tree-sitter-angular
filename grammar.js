@@ -690,7 +690,16 @@ module.exports = grammar(HTML, {
     event_binding: ($) => seq('(', $.binding_name, ')', $._binding_assignment),
     two_way_binding: ($) => seq('[(', $.binding_name, ')]', $._binding_assignment),
     animation_binding: ($) =>
-      seq('[@', $.binding_name, ']', optional(field('trigger', $._binding_assignment))),
+      choice(
+        seq(
+          '[@',
+          optional('.'),
+          $.binding_name,
+          ']',
+          optional(field('trigger', $._binding_assignment)),
+        ),
+        seq('(@', $.binding_name, ')', $._binding_assignment),
+      ),
 
     // An `=` with no value before `>`, `/` or another `=` gives an empty value. The scanner claims
     // any other character after `=` for an unquoted value or a quote.
