@@ -2791,8 +2791,22 @@
       "type": "SEQ",
       "members": [
         {
-          "type": "SYMBOL",
-          "name": "attribute_name"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "attribute_name"
+            },
+            {
+              "type": "ALIAS",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_unbound_attribute_name"
+              },
+              "named": true,
+              "value": "attribute_name"
+            }
+          ]
         },
         {
           "type": "CHOICE",
@@ -4093,6 +4107,10 @@
     {
       "type": "SYMBOL",
       "name": "_empty_quoted_string"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_unbound_attribute_name"
     }
   ],
   "inline": [],

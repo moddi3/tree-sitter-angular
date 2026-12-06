@@ -28,6 +28,7 @@ module.exports = grammar(HTML, {
       $._interpolation_end,
       $._control_flow_start,
       $._empty_quoted_string,
+      $._unbound_attribute_name,
     ]),
 
   rules: {
@@ -499,7 +500,7 @@ module.exports = grammar(HTML, {
 
     _normal_attribute: ($) =>
       seq(
-        $.attribute_name,
+        choice($.attribute_name, alias($._unbound_attribute_name, $.attribute_name)),
         optional(seq('=', choice($.attribute_value, $.quoted_attribute_value))),
       ),
 

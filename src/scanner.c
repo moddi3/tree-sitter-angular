@@ -17,6 +17,7 @@ enum TokenType {
   INTERPOLATION_END,
   CONTROL_FLOW_START,
   EMPTY_QUOTED_STRING,
+  UNBOUND_ATTRIBUTE_NAME,
 };
 
 typedef struct {
@@ -309,14 +310,72 @@ static bool scan_self_closing_tag_delimiter(Scanner *scanner, TSLexer *lexer) {
   return false;
 }
 
+static bool is_name_end(int32_t c) {
+  return (c >= '\t' && c <= ' ') || c == 0xA0 || c == '>' || c == '<' || c == '/' || c == '\'' ||
+         c == '"' || c == '=';
+}
+
+// Angular reads an attribute name up to a character that ends a name, and after a `[` only a
+// newline ends it while brackets are open (_consumeAttributeName in lexer.ts). The name is a binding
+// only when it ends with the closing delimiter and has a name inside (r3_template_transform.ts), so
+// any other name that starts with `(` or `[` is a plain attribute name, and so is any name that
+// starts with `)` or `]`.
+static bool scan_unbound_attribute_name(TSLexer *lexer) {
+  int32_t first = lexer->lookahead, second = 0, before_last = 0, last = 0;
+  unsigned length = 0;
+  int open_brackets = 0;
+  while (!lexer->eof(lexer) && lexer->lookahead != 0) {
+    int32_t c = lexer->lookahead;
+    if (first == '[') {
+      if (c == '[') {
+        open_brackets++;
+      } else if (c == ']') {
+        open_brackets--;
+      }
+      if (open_brackets > 0 ? c == '\n' || c == '\r' : is_name_end(c)) {
+        break;
+      }
+    } else if (is_name_end(c)) {
+      break;
+    }
+    if (length == 1) {
+      second = c;
+    }
+    before_last = last;
+    last = c;
+    length++;
+    advance(lexer);
+  }
+  bool binding = first == '[' && second == '('
+                     ? length > 4 && before_last == ')' && last == ']'
+                     : (first == '[' || first == '(') && length > 2 &&
+                           last == (first == '[' ? ']' : ')');
+  if (binding) {
+    return false;
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = UNBOUND_ATTRIBUTE_NAME;
+  return true;
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   if (valid_symbols[RAW_TEXT] && !valid_symbols[START_TAG_NAME] &&
       !valid_symbols[END_TAG_NAME]) {
     return scan_raw_text(scanner, lexer);
   }
 
+  bool after_whitespace = false;
   while (iswspace(lexer->lookahead)) {
     skip(lexer);
+    after_whitespace = true;
+  }
+
+  // Right after a binding's closing bracket, a `)` or `]` would go on with that binding's name, so
+  // it starts a name only after whitespace.
+  if (valid_symbols[UNBOUND_ATTRIBUTE_NAME] && !valid_symbols[RAW_TEXT] &&
+      (lexer->lookahead == '(' || lexer->lookahead == '[' ||
+       (after_whitespace && (lexer->lookahead == ')' || lexer->lookahead == ']')))) {
+    return scan_unbound_attribute_name(lexer);
   }
 
   switch (lexer->lookahead) {
