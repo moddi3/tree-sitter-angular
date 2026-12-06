@@ -27,6 +27,7 @@ enum TokenType {
   UNQUOTED_VALUE_END,
   DOUBLE_QUOTED_BINDING_START,
   SINGLE_QUOTED_BINDING_START,
+  EMPTY_ATTRIBUTE_VALUE,
 };
 
 typedef struct {
@@ -823,8 +824,19 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     return true;
   }
 
-  while (iswspace(lexer->lookahead)) {
+  // U+00A0 is whitespace in the extras too, so a token after it, such as the `@` of a block, still
+  // comes from this scanner.
+  while (iswspace(lexer->lookahead) || lexer->lookahead == 0xA0) {
     skip(lexer);
+  }
+
+  // An `=` followed by a character that ends a name has an empty value (_consumeAttributeValue and
+  // isNameEnd in packages/compiler/src/ml_parser/lexer.ts).
+  if (valid_symbols[EMPTY_ATTRIBUTE_VALUE] && !valid_symbols[RAW_TEXT] &&
+      (lexer->eof(lexer) || lexer->lookahead == '>' || lexer->lookahead == '/' ||
+       lexer->lookahead == '<' || lexer->lookahead == '=')) {
+    lexer->result_symbol = EMPTY_ATTRIBUTE_VALUE;
+    return true;
   }
 
   bool pending_text =
