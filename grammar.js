@@ -199,6 +199,8 @@ module.exports = grammar(HTML, {
       $._text_run,
       $._after_nul,
       $._unbound_attribute_name,
+      $._icu_case_start,
+      $._icu_case_end,
     ]),
 
   rules: {
@@ -562,7 +564,15 @@ module.exports = grammar(HTML, {
     // lexer.ts), so selectordinal and any other word is a type. A brace ends the type here.
     icu_clause: () => /[^,{}\s]([^,{}]*[^,{}\s])?/,
 
-    icu_case: ($) => seq($.icu_category, '{', repeat($._node), '}'),
+    // Angular builds the nodes of each case with a new tree builder (_parseExpansionCase in
+    // ml_parser/parser.ts), so the scanner marks where a case starts and ends.
+    icu_case: ($) =>
+      seq(
+        $.icu_category,
+        alias($._icu_case_start, '{'),
+        repeat($._node),
+        alias($._icu_case_end, '}'),
+      ),
 
     icu_category: () => /[^{}\s]([^{}]*[^{}\s])?/i,
 
