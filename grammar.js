@@ -383,7 +383,7 @@ module.exports = grammar(HTML, {
 
   // Angular's HTML lexer also skips U+00A0 and the control characters below a space between
   // attributes (chars.isWhitespace). Text that starts with one still starts there.
-  extras: ($) => [$.comment, /[\t-\x20\xA0]+/],
+  extras: ($) => [$.comment, /[\t-\x20\xA0]+/, $._pending_end],
 
   conflicts: ($) => [
     [$.arrow_function_parameters, $._primitive],
@@ -420,6 +420,7 @@ module.exports = grammar(HTML, {
       $._template_substitution_start,
       $._decoded_regular_expression_pattern,
       $._unbound_attribute_name,
+      $._pending_end,
     ]),
 
   rules: {

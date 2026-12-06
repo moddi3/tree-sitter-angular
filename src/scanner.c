@@ -43,6 +43,7 @@ enum TokenType {
   TEMPLATE_SUBSTITUTION_START,
   DECODED_REGULAR_EXPRESSION_PATTERN,
   UNBOUND_ATTRIBUTE_NAME,
+  PENDING_END,
 };
 
 typedef struct {
@@ -734,13 +735,6 @@ static bool scan_pending_text(Scanner *scanner, TSLexer *lexer, PendingText pend
   return pending.kind == AFTER_UNCLOSED_START
              ? scan_unclosed_text(lexer, pending.lexer, text)
              : scan_interpolation_token_text(scanner, lexer, pending.lexer, valid_symbols, text);
-}
-
-// Whether the pending text may end at the next character, before a tag, a comment, a block or the
-// end of input, which other tokens read.
-static bool may_end_text(TemplateLexer *raw, TSLexer *lexer) {
-  return lexer->eof(lexer) || lexer->lookahead == '<' ||
-         (!raw->interpolation && lexer->lookahead == '@');
 }
 
 // The rest of a comment in an interpolation after its first '/': the second one, then everything up
@@ -1523,10 +1517,73 @@ static bool scan_unbound_attribute_name(TSLexer *lexer) {
   return true;
 }
 
+// The token that takes pending text: value text, the rest of textarea or title content after a
+// "{{" without an end, or text. Text ends before a tag, a comment, a block outside the
+// interpolation token, a '}' or the end of input, which other tokens read.
+static bool take_pending(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
+                         PendingText pending) {
+  if (valid_symbols[DOUBLE_QUOTED_VALUE_TEXT]) {
+    return scan_attribute_value(scanner, lexer, IN_DOUBLE_QUOTED_VALUE, DOUBLE_QUOTED_VALUE_TEXT,
+                                pending);
+  }
+  if (valid_symbols[SINGLE_QUOTED_VALUE_TEXT]) {
+    return scan_attribute_value(scanner, lexer, IN_SINGLE_QUOTED_VALUE, SINGLE_QUOTED_VALUE_TEXT,
+                                pending);
+  }
+  if (valid_symbols[UNQUOTED_VALUE_TEXT]) {
+    return !(valid_symbols[UNQUOTED_VALUE_END] && is_unquoted_value_end(lexer->lookahead)) &&
+           scan_attribute_value(scanner, lexer, IN_UNQUOTED_VALUE, UNQUOTED_VALUE_TEXT, pending);
+  }
+  if ((pending.kind != IN_INTERPOLATION_TOKEN && pending.kind != AFTER_UNCLOSED_START) ||
+      !valid_symbols[INTERPOLATION_TEXT]) {
+    return false;
+  }
+  while (iswspace(lexer->lookahead) || lexer->lookahead == 0xA0) {
+    skip(lexer);
+  }
+  lexer->mark_end(lexer);
+  if (in_escapable_raw_text(scanner, valid_symbols)) {
+    return pending.kind == AFTER_UNCLOSED_START && lexer->lookahead != '&' &&
+           scan_escapable_raw_text(scanner, lexer, valid_symbols, true);
+  }
+  if (lexer->eof(lexer)) {
+    return false;
+  }
+  bool text = false;
+  int32_t c = lexer->lookahead;
+  if (c == '<' || (c == '@' && !pending.lexer.interpolation)) {
+    // The template lexer reads a '<' or '@' that starts no tag or block without changing its state.
+    advance(lexer);
+    if (c == '<' ? is_tag_start(lexer->lookahead) : block_follows(lexer)) {
+      return false;
+    }
+    lexer->mark_end(lexer);
+    text = true;
+  }
+  return scan_pending_text(scanner, lexer, pending, valid_symbols, text);
+}
+
+// The token after one that left pending text for it. Tree-sitter keeps the scanner's state only
+// after a token the scanner returns, so when no token takes the text, an empty PENDING_END drops it
+// before the internal lexer reads on. take_pending marks the end where it starts, and its readers
+// move the mark only for a token they return, so PENDING_END stays empty.
+static bool scan_pending(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
+                         PendingText pending) {
+  if (!valid_symbols[RAW_TEXT] && take_pending(scanner, lexer, valid_symbols, pending)) {
+    return true;
+  }
+  scanner->text = (PendingText){0};
+  lexer->result_symbol = PENDING_END;
+  return true;
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   PendingText pending = scanner->text;
-  if (pending.kind != AFTER_EXPRESSION) {
+  // Only AFTER_EXPRESSION lasts past the next token, up to the end of its interpolation.
+  bool to_interpolation_end = pending.kind == AFTER_EXPRESSION && in_interpolation(scanner);
+  if (pending.kind != NO_PENDING_TEXT && !to_interpolation_end) {
     scanner->text = (PendingText){0};
+    return scan_pending(scanner, lexer, valid_symbols, pending);
   }
 
   bool closed_before_tag = scanner->closed_before_tag;
@@ -1566,12 +1623,12 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
 
   if (valid_symbols[DOUBLE_QUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
     return scan_attribute_value(scanner, lexer, IN_DOUBLE_QUOTED_VALUE, DOUBLE_QUOTED_VALUE_TEXT,
-                                pending);
+                                (PendingText){0});
   }
 
   if (valid_symbols[SINGLE_QUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
     return scan_attribute_value(scanner, lexer, IN_SINGLE_QUOTED_VALUE, SINGLE_QUOTED_VALUE_TEXT,
-                                pending);
+                                (PendingText){0});
   }
 
   bool after_whitespace = false;
@@ -1627,16 +1684,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   }
 
   if (in_escapable_raw_text(scanner, valid_symbols)) {
-    return scan_escapable_raw_text(scanner, lexer, valid_symbols,
-                                   pending.kind == AFTER_UNCLOSED_START &&
-                                       valid_symbols[INTERPOLATION_TEXT]);
-  }
-
-  bool pending_text =
-      (pending.kind == IN_INTERPOLATION_TOKEN || pending.kind == AFTER_UNCLOSED_START) &&
-      valid_symbols[INTERPOLATION_TEXT];
-  if (pending_text && !may_end_text(&pending.lexer, lexer)) {
-    return scan_pending_text(scanner, lexer, pending, valid_symbols, false);
+    return scan_escapable_raw_text(scanner, lexer, valid_symbols, false);
   }
 
   if (valid_symbols[REFERENCE_STRING_START] && !valid_symbols[INTERPOLATION_END] &&
@@ -1657,7 +1705,8 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
     while (!valid_symbols[UNQUOTED_VALUE_END] && is_html_whitespace(lexer->lookahead)) {
       skip(lexer);
     }
-    return scan_attribute_value(scanner, lexer, IN_UNQUOTED_VALUE, UNQUOTED_VALUE_TEXT, pending);
+    return scan_attribute_value(scanner, lexer, IN_UNQUOTED_VALUE, UNQUOTED_VALUE_TEXT,
+                                (PendingText){0});
   }
 
   if (((lexer->lookahead == '"' && valid_symbols[DOUBLE_QUOTED_BINDING_START]) ||
@@ -1677,12 +1726,6 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
   case '<':
     lexer->mark_end(lexer);
     advance(lexer);
-
-    if (pending_text && !is_tag_start(lexer->lookahead)) {
-      // The '<' is text, and the template lexer reads it without changing its state.
-      lexer->mark_end(lexer);
-      return scan_pending_text(scanner, lexer, pending, valid_symbols, true);
-    }
 
     if (lexer->lookahead == '!') {
       advance(lexer);
@@ -1763,10 +1806,6 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       lexer->result_symbol = CONTROL_FLOW_START;
       if (block_follows(lexer)) {
         return true;
-      }
-      if (pending_text) {
-        lexer->mark_end(lexer);
-        return scan_pending_text(scanner, lexer, pending, valid_symbols, true);
       }
       if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT]) {
         lexer->mark_end(lexer);

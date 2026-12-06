@@ -766,7 +766,8 @@ static bool read_closing_brace(TSLexer *lexer) {
 // ---------- Pending text ----------
 
 // Text or value text that Angular reads together with the interpolation or the "{{" before it, or
-// what the scanner found past the next '{' of a value.
+// what the scanner found past the next '{' of a value. AFTER_EXPRESSION lasts to the end of its
+// interpolation, and every other kind only to the next token (scan_pending).
 typedef enum {
   NO_PENDING_TEXT,
   // Inside an interpolation whose interpolation token goes on after the end of the expression.
