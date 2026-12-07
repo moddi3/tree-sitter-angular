@@ -124,6 +124,8 @@ typedef enum {
   VIDEO,
   // Angular's interpolation syntax
   INTERPOLATION,
+  // An interpolation in the text of a style element, which only svg or math has
+  RAW_INTERPOLATION,
   CONTROL_FLOW,
   // The start of an ICU case, whose nodes have no parent outside it
   ICU_CASE,

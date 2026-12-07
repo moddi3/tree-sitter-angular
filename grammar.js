@@ -387,7 +387,7 @@ module.exports = grammar(HTML, {
 
   // Angular's HTML lexer also skips U+00A0 and the control characters below a space between
   // attributes (chars.isWhitespace). Text that starts with one still starts there.
-  extras: ($) => [$.comment, /[\t-\x20\xA0]+/, $._pending_end],
+  extras: ($) => [$.comment, /[\t-\x20\xA0]+/, $._pending_end, $._raw_expression_space],
 
   conflicts: ($) => [
     [$.arrow_function_parameters, $._primitive],
@@ -431,6 +431,10 @@ module.exports = grammar(HTML, {
       $.cdata,
       $._declaration_text,
       $.processing_instruction,
+      $._raw_interpolation_start,
+      $._raw_regular_expression_pattern,
+      $._raw_expression_space,
+      $._raw_empty_expression,
     ]),
 
   rules: {
@@ -441,6 +445,7 @@ module.exports = grammar(HTML, {
         prec(1, $.icu_expression),
         $._after_nul,
         prec(1, $.interpolation),
+        prec(1, alias($._raw_interpolation, $.interpolation)),
         alias($._unclosed_interpolation, $.text),
         alias($._interpolation_text, $.text),
         prec(1, $._any_statement),
@@ -892,6 +897,20 @@ module.exports = grammar(HTML, {
         alias($._interpolation_start, '{{'),
         $._any_expression,
         optional($._whitespace_references),
+        optional(alias($._interpolation_comment, $.comment)),
+        alias($._interpolation_end, '}}'),
+      ),
+
+    // An interpolation in the text of a style element in svg or math. Angular reads that text as
+    // written and finds the interpolations in it (preparseElement in
+    // template_parser/template_preparser.ts), so the expression reads references as written, as a
+    // block parameter does (decodeReferences). The text keeps the control characters below a space,
+    // NUL too, and the expression lexer skips them (_raw_expression_space). An expression of nothing
+    // but such characters is empty, which Angular accepts (_raw_empty_expression).
+    _raw_interpolation: ($) =>
+      seq(
+        alias($._raw_interpolation_start, '{{'),
+        choice($._any_expression, $._raw_empty_expression),
         optional(alias($._interpolation_comment, $.comment)),
         alias($._interpolation_end, '}}'),
       ),
@@ -1794,10 +1813,18 @@ module.exports = grammar(HTML, {
     _pipe_argument: ($) => prec(PREC.PIPE_ARGUMENT, seq(':', $._expression)),
 
     // ---------- Literals ----------
+    // In an interpolation that reads references as written, the scanner reads the pattern, which a
+    // `;` doesn't end there and which can't hold the "}}" that ends the interpolation.
     regular_expression: ($) =>
       seq(
         '/',
-        field('pattern', $.regular_expression_pattern),
+        field(
+          'pattern',
+          choice(
+            $.regular_expression_pattern,
+            alias($._raw_regular_expression_pattern, $.regular_expression_pattern),
+          ),
+        ),
         token.immediate(prec(1, '/')),
         optional(field('flags', $.regular_expression_flags)),
       ),
