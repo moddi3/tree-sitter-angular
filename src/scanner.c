@@ -70,6 +70,9 @@ typedef struct {
   // Whether the last token closed an element before a `<`. A start tag closes at most one element
   // (_pushContainer in ml_parser/parser.ts), so the tag that follows closes no other.
   bool closed_before_tag;
+  // Whether the next start tag's element has no namespace: a `constructor` that closed its parent,
+  // which Angular named against that parent.
+  bool no_namespace_start;
 } Scanner;
 
 // The pieces in the serialized state, by their number there.
@@ -102,17 +105,20 @@ static bool in_verbatim_interpolation(Scanner *scanner) {
 
 // ---------- Serialized state ----------
 //
-// The pending text in two bytes, then a varint that holds the number of tags shifted left by seven,
-// a bit for an open interpolation in style text, a bit for closed_before_tag, the piece's number in
-// PIECES in two bits, a bit for piece_literal, a bit for an open interpolation, whose tag is always
-// the last one, and a bit for the literal_strings that follow in four bytes. Then one record per
-// tag from the bottom of the stack, until the buffer is full:
+// The pending text in two bytes, then a varint that holds the number of tags shifted left by eight,
+// a bit for no_namespace_start, a bit for an open interpolation in style text, a bit for
+// closed_before_tag, the piece's number in PIECES in two bits, a bit for piece_literal, a bit for an
+// open interpolation, whose tag is always the last one, and a bit for the literal_strings that
+// follow in four bytes. Then one record per tag from the bottom of the stack, until the buffer is
+// full:
 // - a tag type up to END_, other than CUSTOM, in one byte,
 // - CUSTOM, the name's length in a byte, or 0 and the length in two bytes, then the name,
 // - END_ + n, a custom tag with the same name as the one n levels below it.
+// A record for a tag with no_namespace starts with NO_NAMESPACE_RECORD.
 // Tags that don't fit come back as END_, which matches no end tag.
 
-#define MAX_NAME_DISTANCE (UINT8_MAX - END_)
+#define NO_NAMESPACE_RECORD UINT8_MAX
+#define MAX_NAME_DISTANCE (NO_NAMESPACE_RECORD - 1 - END_)
 
 static unsigned write_varint(unsigned char *buffer, unsigned size, uint32_t value) {
   for (; value > 0x7F; value >>= 7) {
@@ -158,7 +164,8 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
     piece++;
   }
   unsigned size = write_varint(bytes, 2,
-                               tag_count << 7 | in_verbatim_interpolation(scanner) << 6 |
+                               tag_count << 8 | scanner->no_namespace_start << 7 |
+                                   in_verbatim_interpolation(scanner) << 6 |
                                    scanner->closed_before_tag << 5 | piece << 3 |
                                    scanner->piece_literal << 2 | interpolation << 1 |
                                    literal_strings);
@@ -172,9 +179,13 @@ static unsigned serialize(Scanner *scanner, char *buffer) {
     unsigned distance = tag->type == CUSTOM ? same_name_distance(scanner, i) : 0;
     unsigned name_length = tag->custom_tag_name.size;
     bool long_name = name_length > UINT8_MAX;
-    unsigned record_size = tag->type != CUSTOM || distance ? 1 : 2 + 2 * long_name + name_length;
+    unsigned record_size = tag->no_namespace +
+                           (tag->type != CUSTOM || distance ? 1 : 2 + 2 * long_name + name_length);
     if (size + record_size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
       break;
+    }
+    if (tag->no_namespace) {
+      bytes[size++] = NO_NAMESPACE_RECORD;
     }
     if (distance) {
       bytes[size++] = (unsigned char)(END_ + distance);
@@ -202,6 +213,7 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
   }
   array_clear(&scanner->tags);
   scanner->closed_before_tag = false;
+  scanner->no_namespace_start = false;
   scanner->text = (PendingText){0};
   scanner->literal_strings = 0;
   scanner->piece = 0;
@@ -223,11 +235,14 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
   scanner->piece = PIECES[header >> 3 & 3];
   scanner->closed_before_tag = header >> 5 & 1;
   TagType interpolation_type = header >> 6 & 1 ? RAW_INTERPOLATION : INTERPOLATION;
-  unsigned tag_count = header >> 7;
+  scanner->no_namespace_start = header >> 7 & 1;
+  unsigned tag_count = header >> 8;
   array_reserve(&scanner->tags, tag_count + interpolation);
 
   while (size < length) {
     Tag tag = tag_new();
+    tag.no_namespace = bytes[size] == NO_NAMESPACE_RECORD;
+    size += tag.no_namespace;
     unsigned type = bytes[size++];
     unsigned name_length = 0;
     const char *name = NULL;
@@ -258,7 +273,7 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
     array_push(&scanner->tags, tag_new());
   }
   if (interpolation) {
-    array_push(&scanner->tags, ((Tag){interpolation_type, {0}}));
+    array_push(&scanner->tags, ((Tag){.type = interpolation_type}));
   }
 }
 
@@ -563,7 +578,7 @@ static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool
         return false;
       }
       if (closes) {
-        Tag tag = (Tag){decodes ? INTERPOLATION : RAW_INTERPOLATION, {0}};
+        Tag tag = (Tag){.type = decodes ? INTERPOLATION : RAW_INTERPOLATION};
         array_push(&scanner->tags, tag);
         scanner->literal_strings = 0;
       } else {
@@ -633,7 +648,7 @@ static Prefix own_prefix(const Tag *tag) {
 static Prefix resolve_prefix(const Scanner *scanner, const Tag *tag, unsigned below) {
   for (;;) {
     Prefix prefix = own_prefix(tag);
-    if (prefix.size > 0 || below == 0) {
+    if (prefix.size > 0 || tag->no_namespace || below == 0) {
       return prefix;
     }
     tag = &scanner->tags.contents[--below];
@@ -666,6 +681,18 @@ static bool end_tag_closes(const Scanner *scanner, const Tag *end_tag, unsigned 
 static bool void_element_open(const Scanner *scanner) {
   return scanner->tags.size > 0 && tag_is_void(array_back(&scanner->tags)) &&
          !in_namespace(scanner, scanner->tags.size - 1);
+}
+
+// Whether a child that starts in the open element `parent` closes it. Angular looks up the child's
+// full name in the parent's closedByChildren (_consumeStartTag in ml_parser/parser.ts). An element
+// in a namespace has the default definition, whose table holds no tag names. Every table holds
+// `constructor`, which is a child's full name when it has no namespace, so it closes any element,
+// a foreignObject too.
+static bool closed_by_child(const Scanner *scanner, Tag *parent, const Tag *child) {
+  if (tag_is_constructor(child)) {
+    return resolve_prefix(scanner, child, scanner->tags.size).size == 0;
+  }
+  return !in_namespace(scanner, scanner->tags.size - 1) && !tag_can_contain(parent, child);
 }
 
 static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_before_tag) {
@@ -713,14 +740,14 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_
   } else if (
       parent &&
       (
-        (!closed_before_tag && !tag_can_contain(parent, &next_tag) &&
-         !in_namespace(scanner, scanner->tags.size - 1)) ||
+        (!closed_before_tag && closed_by_child(scanner, parent, &next_tag)) ||
         // Angular closes every open element at the end of the input.
         (!in_interpolation(scanner) && lexer->eof(lexer))
       )
   ) {
     pop_tag(scanner);
     scanner->closed_before_tag = !lexer->eof(lexer);
+    scanner->no_namespace_start = tag_is_constructor(&next_tag);
     lexer->result_symbol = IMPLICIT_END_TAG;
     tag_free(&next_tag);
     return true;
@@ -738,6 +765,8 @@ static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
   }
 
   Tag tag = tag_for_name(tag_name);
+  tag.no_namespace = scanner->no_namespace_start;
+  scanner->no_namespace_start = false;
   array_push(&scanner->tags, tag);
 
   switch (tag_content_type(&tag)) {
@@ -798,7 +827,7 @@ static bool scan_text_interpolation(Scanner *scanner, TSLexer *lexer, TemplateLe
   TemplateLexer after_start = raw;
   uint32_t literal_strings;
   if (interpolation_closes(&raw, IN_TEXT, lexer, &literal_strings)) {
-    Tag tag = (Tag){INTERPOLATION, {0}};
+    Tag tag = (Tag){.type = INTERPOLATION};
     array_push(&scanner->tags, tag);
     if (raw.interpolation) {
       scanner->text = (PendingText){AFTER_EXPRESSION, raw};
@@ -1515,7 +1544,7 @@ static bool scan_attribute_value(Scanner *scanner, TSLexer *lexer, Context conte
           if (text && before.interpolation) {
             scanner->text = (PendingText){IN_INTERPOLATION_TOKEN, before};
           } else if (!text) {
-            array_push(&scanner->tags, ((Tag){INTERPOLATION, {0}}));
+            array_push(&scanner->tags, ((Tag){.type = INTERPOLATION}));
             if (raw.interpolation) {
               scanner->text = (PendingText){AFTER_EXPRESSION, raw};
             }
@@ -1824,7 +1853,7 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
 
   if (valid_symbols[ICU_CASE_START] && !valid_symbols[RAW_TEXT] && lexer->lookahead == '{') {
     advance(lexer);
-    array_push(&scanner->tags, ((Tag){ICU_CASE, {0}}));
+    array_push(&scanner->tags, ((Tag){.type = ICU_CASE}));
     lexer->result_symbol = ICU_CASE_START;
     return true;
   }
