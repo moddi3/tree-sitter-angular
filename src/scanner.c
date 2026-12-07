@@ -438,7 +438,7 @@ static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
     return false;
   }
 
-  const char *name = array_back(&scanner->tags)->type == SCRIPT ? "SCRIPT" : "STYLE";
+  const char *name = tag_content_type(array_back(&scanner->tags)) == SCRIPT ? "SCRIPT" : "STYLE";
 
   while (!lexer->eof(lexer)) {
     if (lexer->lookahead == '<') {
@@ -495,7 +495,7 @@ static bool in_escapable_raw_text(Scanner *scanner, const bool *valid_symbols) {
   if (!valid_symbols[ESCAPABLE_RAW_TEXT] || valid_symbols[RAW_TEXT] || scanner->tags.size == 0) {
     return false;
   }
-  TagType type = array_back(&scanner->tags)->type;
+  TagType type = tag_content_type(array_back(&scanner->tags));
   return type == TEXTAREA || type == TITLE || type == STYLE;
 }
 
@@ -528,7 +528,7 @@ static bool piece_interpolation_closes(TSLexer *lexer, const char *name, bool de
 // is the INTERPOLATION_TEXT that follows.
 static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
                                     bool unclosed) {
-  TagType type = array_back(&scanner->tags)->type;
+  TagType type = tag_content_type(array_back(&scanner->tags));
   const char *name = type == TEXTAREA ? "TEXTAREA" : type == TITLE ? "TITLE" : "STYLE";
   bool decodes = type != STYLE;
   lexer->result_symbol = ESCAPABLE_RAW_TEXT;
@@ -585,23 +585,6 @@ static void pop_tag(Scanner *scanner) {
   tag_free(&popped_tag);
 }
 
-// A tag's name splits at its first `:` into a prefix and a local name, unless the name starts with
-// the `:` (_consumePrefixAndName in ml_parser/lexer.ts). Only a custom tag can have a prefix.
-static const char *prefix_colon(const Tag *tag) {
-  if (tag->type != CUSTOM || tag->custom_tag_name.size < 2) {
-    return NULL;
-  }
-  return memchr(tag->custom_tag_name.contents + 1, ':', tag->custom_tag_name.size - 1);
-}
-
-// The local name of a custom tag, as a view into its name.
-static String local_name(const Tag *tag) {
-  const char *colon = prefix_colon(tag);
-  char *start = colon ? (char *)colon + 1 : tag->custom_tag_name.contents;
-  uint32_t size = tag->custom_tag_name.size - (uint32_t)(start - tag->custom_tag_name.contents);
-  return (String){.contents = start, .size = size, .capacity = size};
-}
-
 // Whether the tag's local name is `foreignObject`, the only name whose tag definition stops
 // namespace inheritance (getHtmlTagDefinition in ml_parser/html_tags.ts).
 static bool is_foreign_object(const Tag *tag) {
@@ -610,15 +593,6 @@ static bool is_foreign_object(const Tag *tag) {
   }
   String local = local_name(tag);
   return local.size == 13 && memcmp(local.contents, "foreignObject", 13) == 0;
-}
-
-// The local name's tag type, which tag_type_for_name finds in any case.
-static TagType local_type(const Tag *tag) {
-  if (tag->type != CUSTOM) {
-    return tag->type;
-  }
-  String local = local_name(tag);
-  return tag_type_for_name(&local);
 }
 
 // Whether two tags have the same local name: a custom one as written, and an HTML one by its type.
@@ -766,7 +740,7 @@ static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
   Tag tag = tag_for_name(tag_name);
   array_push(&scanner->tags, tag);
 
-  switch (tag.type) {
+  switch (tag_content_type(&tag)) {
   case SCRIPT:
     lexer->result_symbol = SCRIPT_START_TAG_NAME;
     break;
@@ -1705,7 +1679,7 @@ static bool take_pending(Scanner *scanner, TSLexer *lexer, const bool *valid_sym
   // A `&` in textarea or title content starts a token of its own, while style text decodes none.
   if (in_escapable_raw_text(scanner, valid_symbols)) {
     return pending.kind == AFTER_UNCLOSED_START &&
-           (lexer->lookahead != '&' || array_back(&scanner->tags)->type == STYLE) &&
+           (lexer->lookahead != '&' || tag_content_type(array_back(&scanner->tags)) == STYLE) &&
            scan_escapable_raw_text(scanner, lexer, valid_symbols, true);
   }
   if (lexer->eof(lexer)) {
