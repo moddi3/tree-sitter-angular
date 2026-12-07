@@ -585,37 +585,108 @@ static void pop_tag(Scanner *scanner) {
   tag_free(&popped_tag);
 }
 
-// Whether the tag's local name, the part after its prefix and colon (_consumePrefixAndName in
-// ml_parser/lexer.ts), is `foreignObject`, the only name whose tag definition stops namespace
-// inheritance (getHtmlTagDefinition in ml_parser/html_tags.ts).
+// A tag's name splits at its first `:` into a prefix and a local name, unless the name starts with
+// the `:` (_consumePrefixAndName in ml_parser/lexer.ts). Only a custom tag can have a prefix.
+static const char *prefix_colon(const Tag *tag) {
+  if (tag->type != CUSTOM || tag->custom_tag_name.size < 2) {
+    return NULL;
+  }
+  return memchr(tag->custom_tag_name.contents + 1, ':', tag->custom_tag_name.size - 1);
+}
+
+// The local name of a custom tag, as a view into its name.
+static String local_name(const Tag *tag) {
+  const char *colon = prefix_colon(tag);
+  char *start = colon ? (char *)colon + 1 : tag->custom_tag_name.contents;
+  uint32_t size = tag->custom_tag_name.size - (uint32_t)(start - tag->custom_tag_name.contents);
+  return (String){.contents = start, .size = size, .capacity = size};
+}
+
+// Whether the tag's local name is `foreignObject`, the only name whose tag definition stops
+// namespace inheritance (getHtmlTagDefinition in ml_parser/html_tags.ts).
 static bool is_foreign_object(const Tag *tag) {
   if (tag->type != CUSTOM) {
     return false;
   }
-  const char *name = tag->custom_tag_name.contents;
-  const char *colon = memchr(name, ':', tag->custom_tag_name.size);
-  const char *local = colon ? colon + 1 : name;
-  unsigned length = tag->custom_tag_name.size - (unsigned)(local - name);
-  return length == 13 && memcmp(local, "foreignObject", 13) == 0;
+  String local = local_name(tag);
+  return local.size == 13 && memcmp(local.contents, "foreignObject", 13) == 0;
 }
 
-// Angular puts an element in a namespace when its name has a prefix, when it is svg, math or
-// foreignObject, or when its parent is in one and is not foreignObject (_getPrefix in
+// The local name's tag type, which tag_type_for_name finds in any case.
+static TagType local_type(const Tag *tag) {
+  if (tag->type != CUSTOM) {
+    return tag->type;
+  }
+  String local = local_name(tag);
+  return tag_type_for_name(&local);
+}
+
+// Whether two tags have the same local name: a custom one as written, and an HTML one by its type.
+static bool same_local_name(const Tag *a, const Tag *b) {
+  if (a->type == CUSTOM && b->type == CUSTOM) {
+    String x = local_name(a);
+    String y = local_name(b);
+    return x.size == y.size && memcmp(x.contents, y.contents, x.size) == 0;
+  }
+  return local_type(a) == local_type(b);
+}
+
+typedef struct {
+  const char *contents;
+  unsigned size;
+} Prefix;
+
+// The prefix that a tag's name gives it: the one written before its colon, or the implicit one of
+// svg, math and foreignObject (implicitNamespacePrefix in ml_parser/html_tags.ts).
+static Prefix own_prefix(const Tag *tag) {
+  const char *colon = prefix_colon(tag);
+  if (colon) {
+    return (Prefix){tag->custom_tag_name.contents,
+                    (unsigned)(colon - tag->custom_tag_name.contents)};
+  }
+  if (tag->type == SVG || is_foreign_object(tag)) {
+    return (Prefix){"svg", 3};
+  }
+  if (tag->type == MATH) {
+    return (Prefix){"math", 4};
+  }
+  return (Prefix){NULL, 0};
+}
+
+// The namespace prefix Angular gives a tag whose closest element is the one below `below` on the
+// stack: its own, or else that element's, unless that element is foreignObject (_getPrefix in
 // ml_parser/parser.ts). An element at the top of an ICU case has no parent (_parseExpansionCase).
-// No HTML tag definition applies to an element in a namespace.
-static bool in_namespace(const Scanner *scanner, unsigned index) {
-  for (unsigned i = index + 1; i-- > 0;) {
-    const Tag *tag = &scanner->tags.contents[i];
-    if (tag->type == ICU_CASE || (i < index && is_foreign_object(tag))) {
-      return false;
+static Prefix resolve_prefix(const Scanner *scanner, const Tag *tag, unsigned below) {
+  for (;;) {
+    Prefix prefix = own_prefix(tag);
+    if (prefix.size > 0 || below == 0) {
+      return prefix;
     }
-    if (tag->type == SVG || tag->type == MATH || is_foreign_object(tag) ||
-        (tag->type == CUSTOM && tag->custom_tag_name.size > 1 &&
-         memchr(tag->custom_tag_name.contents + 1, ':', tag->custom_tag_name.size - 1))) {
-      return true;
+    tag = &scanner->tags.contents[--below];
+    if (tag->type == ICU_CASE || is_foreign_object(tag)) {
+      return (Prefix){NULL, 0};
     }
   }
-  return false;
+}
+
+// Whether the element at `index` is in a namespace, where no HTML tag definition applies.
+static bool in_namespace(const Scanner *scanner, unsigned index) {
+  return resolve_prefix(scanner, &scanner->tags.contents[index], index).size > 0;
+}
+
+// Whether an end tag closes the element at `index`. Angular resolves the end tag's prefix as a
+// start tag's in the same place, and closes the element with the same prefix and local name
+// (_consumeElementEndTag, _getElementFullName and _popContainer in ml_parser/parser.ts). So
+// `</g>` closes `<svg:g>` in svg, and `</foreignObject>` closes `<svg:foreignObject>`.
+static bool end_tag_closes(const Scanner *scanner, const Tag *end_tag, unsigned index) {
+  const Tag *tag = &scanner->tags.contents[index];
+  if (!same_local_name(tag, end_tag)) {
+    return false;
+  }
+  Prefix element = resolve_prefix(scanner, tag, index);
+  Prefix end = resolve_prefix(scanner, end_tag, scanner->tags.size);
+  return element.size == end.size &&
+         (end.size == 0 || memcmp(element.contents, end.contents, end.size) == 0);
 }
 
 static bool void_element_open(const Scanner *scanner) {
@@ -649,7 +720,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_
 
   if (is_closing_tag) {
     // The tag correctly closes the topmost element on the stack
-    if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &next_tag)) {
+    if (scanner->tags.size > 0 && end_tag_closes(scanner, &next_tag, scanner->tags.size - 1)) {
       tag_free(&next_tag);
       return false;
     }
@@ -658,7 +729,7 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_
     // the case of malformed HTML)
     for (unsigned i = scanner->tags.size; i > 0 && scanner->tags.contents[i - 1].type != ICU_CASE;
          i--) {
-      if (scanner->tags.contents[i - 1].type == next_tag.type) {
+      if (end_tag_closes(scanner, &next_tag, i - 1)) {
         pop_tag(scanner);
         lexer->result_symbol = IMPLICIT_END_TAG;
         tag_free(&next_tag);
@@ -721,7 +792,7 @@ static bool scan_end_tag_name(Scanner *scanner, TSLexer *lexer) {
   }
 
   Tag tag = tag_for_name(tag_name);
-  if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &tag)) {
+  if (scanner->tags.size > 0 && end_tag_closes(scanner, &tag, scanner->tags.size - 1)) {
     pop_tag(scanner);
     lexer->result_symbol = END_TAG_NAME;
   } else {
