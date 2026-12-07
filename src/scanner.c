@@ -1,3 +1,4 @@
+#include "interpolation.h"
 #include "tag.h"
 #include "tree_sitter/parser.h"
 
@@ -17,11 +18,65 @@ enum TokenType {
   INTERPOLATION_END,
   CONTROL_FLOW_START,
   EMPTY_QUOTED_STRING,
+  INTERPOLATION_COMMENT,
+  INTERPOLATION_TEXT,
+  UNCLOSED_INTERPOLATION_START,
+  REFERENCE_STRING_START,
+  TEMPLATE_CHARS,
+  UNQUOTED_VALUE_START,
+  UNQUOTED_VALUE_END,
+  DOUBLE_QUOTED_BINDING_START,
+  SINGLE_QUOTED_BINDING_START,
+  EMPTY_ATTRIBUTE_VALUE,
+  DOUBLE_QUOTED_VALUE_TEXT,
+  SINGLE_QUOTED_VALUE_TEXT,
+  UNQUOTED_VALUE_TEXT,
+  BRACE_BEFORE_ENTITY,
+  ESCAPABLE_RAW_TEXT,
+  TEXT_RUN,
+  AFTER_NUL,
+  REFERENCE_STRING_CHARS,
+  REFERENCE_STRING_END,
+  ESCAPE,
+  RAW_TEMPLATE_CHARS,
+  RAW_ESCAPE,
+  TEMPLATE_SUBSTITUTION_START,
+  REFERENCE_TEMPLATE_END,
+  DECODED_REGULAR_EXPRESSION_PATTERN,
+  UNBOUND_ATTRIBUTE_NAME,
+  PENDING_END,
+  ICU_CASE_START,
+  ICU_CASE_END,
+  CDATA,
+  DECLARATION_TEXT,
+  PROCESSING_INSTRUCTION,
+  RAW_INTERPOLATION_START,
+  RAW_REGULAR_EXPRESSION_PATTERN,
+  RAW_EXPRESSION_SPACE,
+  RAW_EMPTY_EXPRESSION,
 };
 
 typedef struct {
   Array(Tag) tags;
+  PendingText text;
+  // Bit i says whether the i-th piece in the open interpolation, a string literal or template
+  // characters that hold a '&', starts where Angular decodes no references (interpolation_closes).
+  uint32_t literal_strings;
+  // The piece whose first token the scanner has read: the quote of a string literal that holds a
+  // '&' (scan_reference_string_start), '`' for the characters of a template literal up to a backtick
+  // or "${" (scan_template_piece), or 0. Its next token starts in the parser's state piece_literal.
+  int32_t piece;
+  bool piece_literal;
+  // Whether the last token closed an element before a `<`. A start tag closes at most one element
+  // (_pushContainer in ml_parser/parser.ts), so the tag that follows closes no other.
+  bool closed_before_tag;
+  // Whether the next start tag's element has no namespace: a `constructor` that closed its parent,
+  // which Angular named against that parent.
+  bool no_namespace_start;
 } Scanner;
+
+// The pieces in the serialized state, by their number there.
+static const int32_t PIECES[] = {0, '"', '\'', '`'};
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 
@@ -29,44 +84,126 @@ static inline void advance(TSLexer *lexer) { lexer->advance(lexer, false); }
 
 static inline void skip(TSLexer *lexer) { lexer->advance(lexer, true); }
 
-static unsigned serialize(Scanner *scanner, char *buffer) {
-  uint16_t tag_count =
-      scanner->tags.size > UINT16_MAX ? UINT16_MAX : scanner->tags.size;
-  uint16_t serialized_tag_count = 0;
+// chars.isWhitespace in Angular's packages/compiler/src/chars.ts, which its HTML lexer uses.
+static bool is_html_whitespace(int32_t c) { return (c >= '\t' && c <= ' ') || c == 0xA0; }
 
-  unsigned size = sizeof(tag_count);
-  memcpy(&buffer[size], &tag_count, sizeof(tag_count));
-  size += sizeof(tag_count);
+static bool in_interpolation(Scanner *scanner) {
+  if (scanner->tags.size == 0) {
+    return false;
+  }
+  TagType type = array_back(&scanner->tags)->type;
+  return type == INTERPOLATION || type == RAW_INTERPOLATION;
+}
 
-  for (; serialized_tag_count < tag_count; serialized_tag_count++) {
-    Tag tag = scanner->tags.contents[serialized_tag_count];
+// In an interpolation in the text of a style element, which only svg or math has: Angular reads
+// that text as written, so the binding parser decodes no references there (preparseElement in
+// template_parser/template_preparser.ts). An interpolation in an attribute of the style element
+// decodes them, as any attribute value does.
+static bool in_verbatim_interpolation(Scanner *scanner) {
+  return scanner->tags.size > 0 && array_back(&scanner->tags)->type == RAW_INTERPOLATION;
+}
 
-    if (tag.type == CUSTOM) {
-      unsigned name_length = tag.custom_tag_name.size;
-      if (name_length > UINT8_MAX) {
-        name_length = UINT8_MAX;
-      }
+// ---------- Serialized state ----------
+//
+// The pending text in two bytes, then a varint that holds the number of tags shifted left by eight,
+// a bit for no_namespace_start, a bit for an open interpolation in style text, a bit for
+// closed_before_tag, the piece's number in PIECES in two bits, a bit for piece_literal, a bit for an
+// open interpolation, whose tag is always the last one, and a bit for the literal_strings that
+// follow in four bytes. Then one record per tag from the bottom of the stack, until the buffer is
+// full:
+// - a tag type up to END_, other than CUSTOM, in one byte,
+// - CUSTOM, the name's length in a byte, or 0 and the length in two bytes, then the name,
+// - END_ + n, a custom tag with the same name as the one n levels below it.
+// A record for a tag with no_namespace starts with NO_NAMESPACE_RECORD.
+// Tags that don't fit come back as END_, which matches no end tag.
 
-      if (size + 2 + name_length >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
-        break;
-      }
+#define NO_NAMESPACE_RECORD UINT8_MAX
+#define MAX_NAME_DISTANCE (NO_NAMESPACE_RECORD - 1 - END_)
 
-      // TODO try to cast to char
-      buffer[size++] =
-          (unsigned char)tag.type; // <-- This is because otherwise it is read
-                                   // as a negative value
-      buffer[size++] = (unsigned char)name_length;
-      strncpy(&buffer[size], tag.custom_tag_name.contents, name_length);
-      size += name_length;
-    } else {
-      if (size + 1 >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
-        break;
-      }
-      buffer[size++] = (char)tag.type;
+static unsigned write_varint(unsigned char *buffer, unsigned size, uint32_t value) {
+  for (; value > 0x7F; value >>= 7) {
+    buffer[size++] = (unsigned char)(value | 0x80);
+  }
+  buffer[size++] = (unsigned char)value;
+  return size;
+}
+
+static uint32_t read_varint(const unsigned char *buffer, unsigned *size) {
+  uint32_t value = 0;
+  for (unsigned shift = 0;; shift += 7) {
+    unsigned char byte = buffer[(*size)++];
+    value |= (uint32_t)(byte & 0x7F) << shift;
+    if (byte < 0x80) {
+      return value;
     }
   }
+}
 
-  memcpy(&buffer[0], &serialized_tag_count, sizeof(serialized_tag_count));
+// How many levels below the tag at `index` the nearest tag with the same custom name is, or 0 when
+// no record can say so.
+static unsigned same_name_distance(Scanner *scanner, unsigned index) {
+  Tag *tag = &scanner->tags.contents[index];
+  for (unsigned distance = 1; distance <= MAX_NAME_DISTANCE && distance <= index; distance++) {
+    if (tag_eq(&scanner->tags.contents[index - distance], tag)) {
+      return distance;
+    }
+  }
+  return 0;
+}
+
+static unsigned serialize(Scanner *scanner, char *buffer) {
+  unsigned char *bytes = (unsigned char *)buffer;
+  bool interpolation = in_interpolation(scanner);
+  bool literal_strings = scanner->literal_strings != 0;
+  unsigned tag_count = scanner->tags.size - interpolation;
+  uint16_t text = pack_text(scanner->text);
+  bytes[0] = (unsigned char)text;
+  bytes[1] = (unsigned char)(text >> 8);
+  unsigned piece = 0;
+  while (PIECES[piece] != scanner->piece) {
+    piece++;
+  }
+  unsigned size = write_varint(bytes, 2,
+                               tag_count << 8 | scanner->no_namespace_start << 7 |
+                                   in_verbatim_interpolation(scanner) << 6 |
+                                   scanner->closed_before_tag << 5 | piece << 3 |
+                                   scanner->piece_literal << 2 | interpolation << 1 |
+                                   literal_strings);
+  if (literal_strings) {
+    memcpy(&bytes[size], &scanner->literal_strings, sizeof(scanner->literal_strings));
+    size += sizeof(scanner->literal_strings);
+  }
+
+  for (unsigned i = 0; i < tag_count; i++) {
+    Tag *tag = &scanner->tags.contents[i];
+    unsigned distance = tag->type == CUSTOM ? same_name_distance(scanner, i) : 0;
+    unsigned name_length = tag->custom_tag_name.size;
+    bool long_name = name_length > UINT8_MAX;
+    unsigned record_size = tag->no_namespace +
+                           (tag->type != CUSTOM || distance ? 1 : 2 + 2 * long_name + name_length);
+    if (size + record_size > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) {
+      break;
+    }
+    if (tag->no_namespace) {
+      bytes[size++] = NO_NAMESPACE_RECORD;
+    }
+    if (distance) {
+      bytes[size++] = (unsigned char)(END_ + distance);
+    } else if (tag->type != CUSTOM) {
+      bytes[size++] = (unsigned char)tag->type;
+    } else {
+      bytes[size++] = CUSTOM;
+      if (long_name) {
+        bytes[size++] = 0;
+        bytes[size++] = (unsigned char)name_length;
+        bytes[size++] = (unsigned char)(name_length >> 8);
+      } else {
+        bytes[size++] = (unsigned char)name_length;
+      }
+      memcpy(&bytes[size], tag->custom_tag_name.contents, name_length);
+      size += name_length;
+    }
+  }
   return size;
 }
 
@@ -74,56 +211,94 @@ static void deserialize(Scanner *scanner, const char *buffer, unsigned length) {
   for (unsigned i = 0; i < scanner->tags.size; i++) {
     tag_free(&scanner->tags.contents[i]);
   }
-
   array_clear(&scanner->tags);
+  scanner->closed_before_tag = false;
+  scanner->no_namespace_start = false;
+  scanner->text = (PendingText){0};
+  scanner->literal_strings = 0;
+  scanner->piece = 0;
+  scanner->piece_literal = false;
+  if (length == 0) {
+    return;
+  }
 
-  if (length > 0) {
-    unsigned size = 0;
-    uint16_t tag_count = 0;
-    uint16_t serialized_tag_count = 0;
+  const unsigned char *bytes = (const unsigned char *)buffer;
+  scanner->text = unpack_text(bytes[0] | bytes[1] << 8);
+  unsigned size = 2;
+  uint32_t header = read_varint(bytes, &size);
+  if (header & 1) {
+    memcpy(&scanner->literal_strings, &bytes[size], sizeof(scanner->literal_strings));
+    size += sizeof(scanner->literal_strings);
+  }
+  bool interpolation = header >> 1 & 1;
+  scanner->piece_literal = header >> 2 & 1;
+  scanner->piece = PIECES[header >> 3 & 3];
+  scanner->closed_before_tag = header >> 5 & 1;
+  TagType interpolation_type = header >> 6 & 1 ? RAW_INTERPOLATION : INTERPOLATION;
+  scanner->no_namespace_start = header >> 7 & 1;
+  unsigned tag_count = header >> 8;
+  array_reserve(&scanner->tags, tag_count + interpolation);
 
-    memcpy(&serialized_tag_count, &buffer[size], sizeof(serialized_tag_count));
-    size += sizeof(serialized_tag_count);
-
-    memcpy(&tag_count, &buffer[size], sizeof(tag_count));
-    size += sizeof(tag_count);
-
-    array_reserve(&scanner->tags, tag_count);
-
-    if (tag_count > 0) {
-      unsigned iter = 0;
-
-      for (iter = 0; iter < serialized_tag_count; iter++) {
-        Tag tag = tag_new();
-
-        // Try to cast to char
-        tag.type =
-            (unsigned char)buffer[size++]; // <-- This is because otherwise it
-                                           // is read as a negative value
-        if (tag.type == CUSTOM) {
-          uint16_t name_length = (uint8_t)buffer[size++];
-          array_reserve(&tag.custom_tag_name, name_length);
-          tag.custom_tag_name.size = name_length;
-          memcpy(tag.custom_tag_name.contents, &buffer[size], name_length);
-          size += name_length;
-        }
-        array_push(&scanner->tags, tag);
+  while (size < length) {
+    Tag tag = tag_new();
+    tag.no_namespace = bytes[size] == NO_NAMESPACE_RECORD;
+    size += tag.no_namespace;
+    unsigned type = bytes[size++];
+    unsigned name_length = 0;
+    const char *name = NULL;
+    if (type > END_) {
+      String *same = &scanner->tags.contents[scanner->tags.size - (type - END_)].custom_tag_name;
+      name_length = same->size;
+      name = same->contents;
+    } else if (type == CUSTOM) {
+      name_length = bytes[size++];
+      if (name_length == 0) {
+        name_length = bytes[size] | bytes[size + 1] << 8;
+        size += 2;
       }
-      // add zero tags if we didn't read enough, this is because the
-      // buffer had no more room but we held more tags.
-      for (; iter < tag_count; iter++) {
-        array_push(&scanner->tags, tag_new());
-      }
+      name = (const char *)&bytes[size];
+      size += name_length;
     }
+    if (name) {
+      tag.type = CUSTOM;
+      array_reserve(&tag.custom_tag_name, name_length);
+      tag.custom_tag_name.size = name_length;
+      memcpy(tag.custom_tag_name.contents, name, name_length);
+    } else {
+      tag.type = type;
+    }
+    array_push(&scanner->tags, tag);
+  }
+  while (scanner->tags.size < tag_count) {
+    array_push(&scanner->tags, tag_new());
+  }
+  if (interpolation) {
+    array_push(&scanner->tags, ((Tag){.type = interpolation_type}));
   }
 }
 
+// Angular's tag name runs to whitespace, `>`, `<`, `/`, a quote, `=` or the end (isNameEnd in
+// ml_parser/lexer.ts). The scanner stores it in UTF-8 with its case kept, as Angular does: only
+// `foreignObject` in that case stops namespace inheritance, and Angular matches an end tag to its
+// element by the exact name (_popContainer in ml_parser/parser.ts).
 static String scan_tag_name(TSLexer *lexer) {
   String tag_name = array_new();
 
-  while (iswalnum(lexer->lookahead) || lexer->lookahead == '-' ||
-         lexer->lookahead == ':') {
-    array_push(&tag_name, towupper(lexer->lookahead));
+  for (;;) {
+    int32_t c = lexer->lookahead;
+    if ((c >= '\t' && c <= ' ') || c == 0xA0 || c == '>' || c == '<' || c == '/' || c == '\'' ||
+        c == '"' || c == '=' || c == 0) {
+      break;
+    }
+    if (c < 0x80) {
+      array_push(&tag_name, (char)c);
+    } else {
+      int extra = c < 0x800 ? 1 : c < 0x10000 ? 2 : 3;
+      array_push(&tag_name, (char)(((0xFF << (7 - extra)) & 0xFF) | (c >> (6 * extra))));
+      for (int shift = 6 * (extra - 1); shift >= 0; shift -= 6) {
+        array_push(&tag_name, (char)(0x80 | ((c >> shift) & 0x3F)));
+      }
+    }
     advance(lexer);
   }
 
@@ -142,7 +317,7 @@ static bool scan_comment(TSLexer *lexer) {
   advance(lexer);
 
   unsigned dashes = 0;
-  while (lexer->lookahead) {
+  while (!lexer->eof(lexer)) {
     switch (lexer->lookahead) {
     case '-':
       ++dashes;
@@ -162,32 +337,262 @@ static bool scan_comment(TSLexer *lexer) {
   return false;
 }
 
+// Angular's chars.isWhitespace: tab through space, and no-break space.
+static inline bool is_end_tag_space(int32_t c) { return (c >= '\t' && c <= ' ') || c == 0xA0; }
+
+// After `<`, Angular ends raw text only at `/`, optional whitespace, the element's own name in any
+// ASCII case, optional whitespace and `>` (_consumeRawTextWithTagClose in ml_parser/lexer.ts).
+static bool raw_text_end_follows(TSLexer *lexer, const char *name) {
+  if (lexer->lookahead != '/') {
+    return false;
+  }
+  advance(lexer);
+  while (is_end_tag_space(lexer->lookahead)) {
+    advance(lexer);
+  }
+  for (const char *n = name; *n; n++) {
+    int32_t c = lexer->lookahead;
+    if ((c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c) != *n) {
+      return false;
+    }
+    advance(lexer);
+  }
+  while (is_end_tag_space(lexer->lookahead)) {
+    advance(lexer);
+  }
+  return lexer->lookahead == '>';
+}
+
+// After `<!`: Angular reads `<!-` as a comment, `<![CDATA[` up to the first `]]>` as text, and
+// any other `<![` as an error (tokenize, _consumeComment and _consumeCdata in ml_parser/lexer.ts).
+// Its CDATA reader stops only at `]]>`, so a NUL character in CDATA is text.
+static bool scan_markup_declaration(TSLexer *lexer, const bool *valid_symbols) {
+  if (lexer->lookahead == '-') {
+    return scan_comment(lexer);
+  }
+  if (lexer->lookahead != '[' || !valid_symbols[CDATA]) {
+    return false;
+  }
+  advance(lexer);
+  for (const char *c = "CDATA["; *c; c++) {
+    if (lexer->lookahead != *c) {
+      return false;
+    }
+    advance(lexer);
+  }
+  unsigned brackets = 0;
+  while (!lexer->eof(lexer)) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '>' && brackets >= 2) {
+      lexer->mark_end(lexer);
+      lexer->result_symbol = CDATA;
+      return true;
+    }
+    brackets = c == ']' ? brackets + 1 : 0;
+  }
+  return false;
+}
+
+// The text of a doctype, after its `<!` and up to its `>`, which can't start with `[` or `-`. Angular
+// reads it up to the first `>` (_consumeDocType in ml_parser/lexer.ts), NUL characters included.
+static bool scan_declaration_text(TSLexer *lexer) {
+  if (lexer->lookahead == '[' || lexer->lookahead == '-') {
+    return false;
+  }
+  bool has_text = false;
+  while (!lexer->eof(lexer) && lexer->lookahead != '>') {
+    advance(lexer);
+    has_text = true;
+  }
+  lexer->result_symbol = DECLARATION_TEXT;
+  return has_text;
+}
+
+// After `<?`: Angular reads up to the first `?` or `>` outside quotes, where a backslash escapes the
+// next character, and a `?` must precede `>` (_consumeProcessingInstruction and
+// _attemptUntilIgnoreQuotes in ml_parser/lexer.ts). It takes a NUL character outside quotes for the
+// end of input, so the instruction ends after it and the rest is text.
+static bool scan_processing_instruction(TSLexer *lexer) {
+  advance(lexer);
+  while (!lexer->eof(lexer) && lexer->lookahead != '?' && lexer->lookahead != '>' &&
+         lexer->lookahead != 0) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '"' || c == '\'' || c == '`') {
+      while (!lexer->eof(lexer) && lexer->lookahead != c) {
+        if (lexer->lookahead == '\\') {
+          advance(lexer);
+        }
+        advance(lexer);
+      }
+      if (lexer->eof(lexer)) {
+        return false;
+      }
+      advance(lexer);
+    }
+  }
+  if (lexer->eof(lexer)) {
+    return false;
+  }
+  bool question = lexer->lookahead == '?';
+  advance(lexer);
+  if (question) {
+    if (lexer->lookahead != '>') {
+      return false;
+    }
+    advance(lexer);
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = PROCESSING_INSTRUCTION;
+  return true;
+}
+
 static bool scan_raw_text(Scanner *scanner, TSLexer *lexer) {
   if (scanner->tags.size == 0) {
     return false;
   }
 
-  lexer->mark_end(lexer);
+  const char *name = tag_content_type(array_back(&scanner->tags)) == SCRIPT ? "SCRIPT" : "STYLE";
 
-  const char *end_delimiter = array_back(&scanner->tags)->type == SCRIPT ? "</SCRIPT" : "</STYLE";
-
-  unsigned delimiter_index = 0;
-  while (lexer->lookahead) {
-    if (towupper(lexer->lookahead) == end_delimiter[delimiter_index]) {
-      delimiter_index++;
-      if (delimiter_index == strlen(end_delimiter)) {
-        break;
-      }
-      advance(lexer);
-    } else {
-      delimiter_index = 0;
-      advance(lexer);
+  while (!lexer->eof(lexer)) {
+    if (lexer->lookahead == '<') {
       lexer->mark_end(lexer);
+      advance(lexer);
+      if (raw_text_end_follows(lexer, name)) {
+        lexer->result_symbol = RAW_TEXT;
+        return true;
+      }
+    } else {
+      advance(lexer);
     }
   }
 
+  lexer->mark_end(lexer);
   lexer->result_symbol = RAW_TEXT;
   return true;
+}
+
+// Angular reads textarea and title content as escapable raw text: only the element's end tag
+// ends it, character references are decoded, and the template parser then finds interpolations
+// in it (TagContentType.ESCAPABLE_RAW_TEXT and _consumeRawText in ml_parser/lexer.ts). This
+// token stops before an end tag, a `{{` or a `&`. The lexer ends its token at every `&`, and a `&`
+// that starts no reference that ends in `;` is a token of its own (_consumeEntity). The parser joins
+// no two of these tokens (_consumeText in ml_parser/parser.ts), so such a `&` is a text node.
+static bool reference_follows(TSLexer *lexer) {
+  bool numeric = lexer->lookahead == '#';
+  if (numeric) {
+    advance(lexer);
+    if (lexer->lookahead == 'x' || lexer->lookahead == 'X') {
+      advance(lexer);
+    }
+  } else if (!((lexer->lookahead | 0x20) >= 'a' && (lexer->lookahead | 0x20) <= 'z')) {
+    return false;
+  }
+  unsigned length = 0;
+  for (;; length++) {
+    int32_t c = lexer->lookahead;
+    bool hex = (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'f');
+    bool letter = (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
+    if (!(numeric ? hex : hex || letter)) {
+      break;
+    }
+    advance(lexer);
+  }
+  return length > 0 && lexer->lookahead == ';';
+}
+
+// A style element is a style_element with raw text only outside a namespace (see
+// scan_start_tag_name), so a style element here is one in svg or math. Angular reads its content
+// as raw text too (TagContentType.RAW_TEXT in ml_parser/html_tags.ts), but compiles it as an
+// element, so the template parser finds interpolations in that text.
+static bool in_escapable_raw_text(Scanner *scanner, const bool *valid_symbols) {
+  if (!valid_symbols[ESCAPABLE_RAW_TEXT] || valid_symbols[RAW_TEXT] || scanner->tags.size == 0) {
+    return false;
+  }
+  TagType type = tag_content_type(array_back(&scanner->tags));
+  return type == TEXTAREA || type == TITLE || type == STYLE;
+}
+
+// After a "{{" in textarea, title or svg style content: whether the parser finds the end of the
+// interpolation in the same piece, which ends before a `&` or after the reference that the `&`
+// starts. Raw text in a style element decodes no references, so there a `&` ends no piece.
+static bool piece_interpolation_closes(TSLexer *lexer, const char *name, bool decodes) {
+  ExpressionEnd end = {0};
+  while (!lexer->eof(lexer)) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '&' && decodes) {
+      Reference reference = read_reference(lexer, false);
+      return reference.terminated && expression_ends_with(&end, reference.character);
+    }
+    if (c == '<' && raw_text_end_follows(lexer, name)) {
+      return false;
+    }
+    if (expression_ends_with(&end, c)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Reads text up to the element's end tag, a "{{" or a `&`, or a `&` that starts no reference. Raw
+// text in a style element decodes no references, so a `&` there is text. A "{{" whose
+// interpolation ends in its piece is INTERPOLATION_START. Any other "{{" is
+// UNCLOSED_INTERPOLATION_START, with the text before it, and with `unclosed` the rest of its piece
+// is the INTERPOLATION_TEXT that follows.
+static bool scan_escapable_raw_text(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
+                                    bool unclosed) {
+  TagType type = tag_content_type(array_back(&scanner->tags));
+  const char *name = type == TEXTAREA ? "TEXTAREA" : type == TITLE ? "TITLE" : "STYLE";
+  bool decodes = type != STYLE;
+  lexer->result_symbol = ESCAPABLE_RAW_TEXT;
+  if (decodes && lexer->lookahead == '&') {
+    advance(lexer);
+    lexer->mark_end(lexer);
+    return !reference_follows(lexer);
+  }
+  if (unclosed) {
+    lexer->result_symbol = INTERPOLATION_TEXT;
+  }
+  bool has_text = false;
+  while (!lexer->eof(lexer) && (!decodes || lexer->lookahead != '&')) {
+    int32_t c = lexer->lookahead;
+    advance(lexer);
+    if (c == '<' && raw_text_end_follows(lexer, name)) {
+      break;
+    }
+    if (c == '{' && lexer->lookahead == '{' && !unclosed) {
+      advance(lexer);
+      if (!has_text) {
+        lexer->mark_end(lexer);
+      }
+      bool closes = piece_interpolation_closes(lexer, name, decodes);
+      TSSymbol symbol = !closes ? UNCLOSED_INTERPOLATION_START
+                        : decodes ? INTERPOLATION_START
+                                  : RAW_INTERPOLATION_START;
+      if (has_text && (closes || !valid_symbols[symbol])) {
+        return true;
+      }
+      if (!valid_symbols[symbol]) {
+        return false;
+      }
+      if (closes) {
+        Tag tag = (Tag){.type = decodes ? INTERPOLATION : RAW_INTERPOLATION};
+        array_push(&scanner->tags, tag);
+        scanner->literal_strings = 0;
+      } else {
+        scanner->text = (PendingText){AFTER_UNCLOSED_START, {0}};
+      }
+      lexer->result_symbol = symbol;
+      return true;
+    }
+    if (!iswspace(c)) {
+      has_text = true;
+      lexer->mark_end(lexer);
+    }
+  }
+  return has_text;
 }
 
 static void pop_tag(Scanner *scanner) {
@@ -195,18 +600,114 @@ static void pop_tag(Scanner *scanner) {
   tag_free(&popped_tag);
 }
 
-static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
-  Tag *parent = scanner->tags.size == 0 ? NULL : array_back(&scanner->tags);
+// Whether the tag's local name is `foreignObject`, the only name whose tag definition stops
+// namespace inheritance (getHtmlTagDefinition in ml_parser/html_tags.ts).
+static bool is_foreign_object(const Tag *tag) {
+  if (tag->type != CUSTOM) {
+    return false;
+  }
+  String local = local_name(tag);
+  return local.size == 13 && memcmp(local.contents, "foreignObject", 13) == 0;
+}
+
+// Whether two tags have the same local name: a custom one as written, and an HTML one by its type.
+static bool same_local_name(const Tag *a, const Tag *b) {
+  if (a->type == CUSTOM && b->type == CUSTOM) {
+    String x = local_name(a);
+    String y = local_name(b);
+    return x.size == y.size && memcmp(x.contents, y.contents, x.size) == 0;
+  }
+  return local_type(a) == local_type(b);
+}
+
+typedef struct {
+  const char *contents;
+  unsigned size;
+} Prefix;
+
+// The prefix that a tag's name gives it: the one written before its colon, or the implicit one of
+// svg, math and foreignObject (implicitNamespacePrefix in ml_parser/html_tags.ts).
+static Prefix own_prefix(const Tag *tag) {
+  const char *colon = prefix_colon(tag);
+  if (colon) {
+    return (Prefix){tag->custom_tag_name.contents,
+                    (unsigned)(colon - tag->custom_tag_name.contents)};
+  }
+  if (tag->type == SVG || is_foreign_object(tag)) {
+    return (Prefix){"svg", 3};
+  }
+  if (tag->type == MATH) {
+    return (Prefix){"math", 4};
+  }
+  return (Prefix){NULL, 0};
+}
+
+// The namespace prefix Angular gives a tag whose closest element is the one below `below` on the
+// stack: its own, or else that element's, unless that element is foreignObject (_getPrefix in
+// ml_parser/parser.ts). An element at the top of an ICU case has no parent (_parseExpansionCase).
+static Prefix resolve_prefix(const Scanner *scanner, const Tag *tag, unsigned below) {
+  for (;;) {
+    Prefix prefix = own_prefix(tag);
+    if (prefix.size > 0 || tag->no_namespace || below == 0) {
+      return prefix;
+    }
+    tag = &scanner->tags.contents[--below];
+    if (tag->type == ICU_CASE || is_foreign_object(tag)) {
+      return (Prefix){NULL, 0};
+    }
+  }
+}
+
+// Whether the element at `index` is in a namespace, where no HTML tag definition applies.
+static bool in_namespace(const Scanner *scanner, unsigned index) {
+  return resolve_prefix(scanner, &scanner->tags.contents[index], index).size > 0;
+}
+
+// Whether an end tag closes the element at `index`. Angular resolves the end tag's prefix as a
+// start tag's in the same place, and closes the element with the same prefix and local name
+// (_consumeElementEndTag, _getElementFullName and _popContainer in ml_parser/parser.ts). So
+// `</g>` closes `<svg:g>` in svg, and `</foreignObject>` closes `<svg:foreignObject>`.
+static bool end_tag_closes(const Scanner *scanner, const Tag *end_tag, unsigned index) {
+  const Tag *tag = &scanner->tags.contents[index];
+  if (!same_local_name(tag, end_tag)) {
+    return false;
+  }
+  Prefix element = resolve_prefix(scanner, tag, index);
+  Prefix end = resolve_prefix(scanner, end_tag, scanner->tags.size);
+  return element.size == end.size &&
+         (end.size == 0 || memcmp(element.contents, end.contents, end.size) == 0);
+}
+
+static bool void_element_open(const Scanner *scanner) {
+  return scanner->tags.size > 0 && tag_is_void(array_back(&scanner->tags)) &&
+         !in_namespace(scanner, scanner->tags.size - 1);
+}
+
+// Whether a child that starts in the open element `parent` closes it. Angular looks up the child's
+// full name in the parent's closedByChildren (_consumeStartTag in ml_parser/parser.ts). An element
+// in a namespace has the default definition, whose table holds no tag names. Every table holds
+// `constructor`, which is a child's full name when it has no namespace, so it closes any element,
+// a foreignObject too.
+static bool closed_by_child(const Scanner *scanner, Tag *parent, const Tag *child) {
+  if (tag_is_constructor(child)) {
+    return resolve_prefix(scanner, child, scanner->tags.size).size == 0;
+  }
+  return !in_namespace(scanner, scanner->tags.size - 1) && !tag_can_contain(parent, child);
+}
+
+static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer, bool closed_before_tag) {
+  // A tag in an ICU case closes no element outside it (_parseExpansionCase in ml_parser/parser.ts).
+  Tag *parent = scanner->tags.size == 0 || array_back(&scanner->tags)->type == ICU_CASE
+                    ? NULL
+                    : array_back(&scanner->tags);
 
   bool is_closing_tag = false;
   if (lexer->lookahead == '/') {
     is_closing_tag = true;
     advance(lexer);
-  } else {
-    if (parent && tag_is_void(parent)) {
-      pop_tag(scanner);
-      lexer->result_symbol = IMPLICIT_END_TAG;
-      return true;
+    // Angular skips whitespace between `</` and the name (_consumeTagClose in ml_parser/lexer.ts).
+    while ((lexer->lookahead >= '\t' && lexer->lookahead <= ' ') || lexer->lookahead == 0xA0) {
+      advance(lexer);
     }
   }
 
@@ -220,15 +721,16 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
 
   if (is_closing_tag) {
     // The tag correctly closes the topmost element on the stack
-    if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &next_tag)) {
+    if (scanner->tags.size > 0 && end_tag_closes(scanner, &next_tag, scanner->tags.size - 1)) {
       tag_free(&next_tag);
       return false;
     }
 
     // Otherwise, dig deeper and queue implicit end tags (to be nice in
     // the case of malformed HTML)
-    for (unsigned i = scanner->tags.size; i > 0; i--) {
-      if (scanner->tags.contents[i - 1].type == next_tag.type) {
+    for (unsigned i = scanner->tags.size; i > 0 && scanner->tags.contents[i - 1].type != ICU_CASE;
+         i--) {
+      if (end_tag_closes(scanner, &next_tag, i - 1)) {
         pop_tag(scanner);
         lexer->result_symbol = IMPLICIT_END_TAG;
         tag_free(&next_tag);
@@ -238,11 +740,14 @@ static bool scan_implicit_end_tag(Scanner *scanner, TSLexer *lexer) {
   } else if (
       parent &&
       (
-        !tag_can_contain(parent, &next_tag) ||
-        ((parent->type == HTML || parent->type == HEAD || parent->type == BODY) && lexer->eof(lexer))
+        (!closed_before_tag && closed_by_child(scanner, parent, &next_tag)) ||
+        // Angular closes every open element at the end of the input.
+        (!in_interpolation(scanner) && lexer->eof(lexer))
       )
   ) {
     pop_tag(scanner);
+    scanner->closed_before_tag = !lexer->eof(lexer);
+    scanner->no_namespace_start = tag_is_constructor(&next_tag);
     lexer->result_symbol = IMPLICIT_END_TAG;
     tag_free(&next_tag);
     return true;
@@ -260,14 +765,19 @@ static bool scan_start_tag_name(Scanner *scanner, TSLexer *lexer) {
   }
 
   Tag tag = tag_for_name(tag_name);
+  tag.no_namespace = scanner->no_namespace_start;
+  scanner->no_namespace_start = false;
   array_push(&scanner->tags, tag);
 
-  switch (tag.type) {
+  switch (tag_content_type(&tag)) {
   case SCRIPT:
     lexer->result_symbol = SCRIPT_START_TAG_NAME;
     break;
   case STYLE:
-    lexer->result_symbol = STYLE_START_TAG_NAME;
+    // Angular compiles a style element as a stylesheet only when its name is `style` with no
+    // namespace (preparseElement in template_parser/template_preparser.ts).
+    lexer->result_symbol =
+        in_namespace(scanner, scanner->tags.size - 1) ? START_TAG_NAME : STYLE_START_TAG_NAME;
     break;
   default:
     lexer->result_symbol = START_TAG_NAME;
@@ -285,7 +795,7 @@ static bool scan_end_tag_name(Scanner *scanner, TSLexer *lexer) {
   }
 
   Tag tag = tag_for_name(tag_name);
-  if (scanner->tags.size > 0 && tag_eq(array_back(&scanner->tags), &tag)) {
+  if (scanner->tags.size > 0 && end_tag_closes(scanner, &tag, scanner->tags.size - 1)) {
     pop_tag(scanner);
     lexer->result_symbol = END_TAG_NAME;
   } else {
@@ -309,14 +819,1107 @@ static bool scan_self_closing_tag_delimiter(Scanner *scanner, TSLexer *lexer) {
   return false;
 }
 
+// After a "{{" in text: an interpolation when the parser finds its end, otherwise the start of text
+// that runs to where the text ends.
+static bool scan_text_interpolation(Scanner *scanner, TSLexer *lexer, TemplateLexer raw,
+                                    const bool *valid_symbols) {
+  lexer->mark_end(lexer);
+  TemplateLexer after_start = raw;
+  uint32_t literal_strings;
+  if (interpolation_closes(&raw, IN_TEXT, lexer, &literal_strings)) {
+    Tag tag = (Tag){.type = INTERPOLATION};
+    array_push(&scanner->tags, tag);
+    if (raw.interpolation) {
+      scanner->text = (PendingText){AFTER_EXPRESSION, raw};
+    }
+    scanner->literal_strings = literal_strings;
+    scanner->piece = 0;
+    lexer->result_symbol = INTERPOLATION_START;
+    return true;
+  }
+  scanner->text = (PendingText){AFTER_UNCLOSED_START, after_start};
+  lexer->result_symbol = UNCLOSED_INTERPOLATION_START;
+  return valid_symbols[UNCLOSED_INTERPOLATION_START];
+}
+
+// A "{{" in text, each brace written as itself or as a character reference.
+static bool scan_text_interpolation_start(Scanner *scanner, TSLexer *lexer,
+                                          const bool *valid_symbols) {
+  TemplateLexer raw = {0};
+  if (read_character(&raw, IN_TEXT, lexer) != '{' || read_character(&raw, IN_TEXT, lexer) != '{') {
+    return false;
+  }
+  return scan_text_interpolation(scanner, lexer, raw, valid_symbols);
+}
+
+// After text and a "{{" that the parser finds no end for: Angular keeps the text, the "{{" and the
+// rest of the text as one text node. The text so far becomes the start of that node, and the rest
+// follows from `before`, the template lexer before the "{{".
+static bool scan_unclosed_start_after_text(Scanner *scanner, TSLexer *lexer, TemplateLexer raw,
+                                           TemplateLexer before, const bool *valid_symbols) {
+  uint32_t literal_strings;
+  if (!valid_symbols[UNCLOSED_INTERPOLATION_START] ||
+      interpolation_closes(&raw, IN_TEXT, lexer, &literal_strings)) {
+    return false;
+  }
+  scanner->text = (PendingText){AFTER_UNCLOSED_START, before};
+  lexer->result_symbol = UNCLOSED_INTERPOLATION_START;
+  return true;
+}
+
+// A character of text outside an interpolation token, as read_character reads it, except that a NUL
+// character and a character reference end the text there, because the grammar makes them nodes of
+// their own. A reference to a brace that may start a "{{" is that brace.
+static int32_t read_plain_text_character(TemplateLexer *raw, TSLexer *lexer) {
+  if (lexer->lookahead == '\0') {
+    return END_OF_TEXT;
+  }
+  if (lexer->lookahead != '&') {
+    return read_character(raw, IN_TEXT, lexer);
+  }
+  advance(lexer);
+  int32_t c = lexer->lookahead;
+  Reference reference = {0};
+  if (c == '#' || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z')) {
+    reference = read_reference(lexer, false);
+  }
+  if (!reference.terminated) {
+    return '&';
+  }
+  return reference.character == '{' && may_be_brace(lexer) ? '{' : END_OF_TEXT;
+}
+
+// Text after an interpolation that the template lexer still reads as part of the interpolation
+// token, for example after "{{ a //}}". The parser joins the text after the token into the same text
+// node, so this text goes on to where the text ends, or to a "{{" where the parser starts the next
+// interpolation. A "{{" at its start is that interpolation.
+static bool scan_interpolation_token_text(Scanner *scanner, TSLexer *lexer, TemplateLexer raw,
+                                          const bool *valid_symbols, bool text) {
+  lexer->result_symbol = INTERPOLATION_TEXT;
+  for (;;) {
+    TemplateLexer before = raw;
+    int32_t c = raw.interpolation ? read_character(&raw, IN_TEXT, lexer)
+                                  : read_plain_text_character(&raw, lexer);
+    if (c == '{' && may_be_brace(lexer)) {
+      c = read_character(&raw, IN_TEXT, lexer);
+      if (c == '{' && !text && valid_symbols[INTERPOLATION_START]) {
+        return scan_text_interpolation(scanner, lexer, raw, valid_symbols);
+      }
+      if (c == '{') {
+        if (text && scan_unclosed_start_after_text(scanner, lexer, raw, before, valid_symbols)) {
+          return true;
+        }
+        scanner->text = (PendingText){IN_INTERPOLATION_TOKEN, before};
+        return text;
+      }
+      if (!before.interpolation) {
+        return text;
+      }
+      lexer->mark_end(lexer);
+      text = true;
+    }
+    if (c == END_OF_TEXT) {
+      return text;
+    }
+    if (!iswspace(c)) {
+      lexer->mark_end(lexer);
+      text = true;
+    }
+  }
+}
+
+// The text after a "{{" that the parser finds no end for. The parser leaves the rest of the text as
+// text.
+static bool scan_unclosed_text(TSLexer *lexer, TemplateLexer raw, bool text) {
+  lexer->result_symbol = INTERPOLATION_TEXT;
+  for (int32_t c = read_character(&raw, IN_TEXT, lexer); c != END_OF_TEXT;
+       c = read_character(&raw, IN_TEXT, lexer)) {
+    if (!iswspace(c)) {
+      lexer->mark_end(lexer);
+      text = true;
+    }
+  }
+  return text;
+}
+
+static bool scan_pending_text(Scanner *scanner, TSLexer *lexer, PendingText pending,
+                              const bool *valid_symbols, bool text) {
+  return pending.kind == AFTER_UNCLOSED_START
+             ? scan_unclosed_text(lexer, pending.lexer, text)
+             : scan_interpolation_token_text(scanner, lexer, pending.lexer, valid_symbols, text);
+}
+
+// The rest of a comment in an interpolation after its first '/': the second one, then everything up
+// to the "}}" where the parser ends the expression. A reference can write either '/' and either
+// brace, and decodes where the parser decodes, which takes the comment's start state from
+// literal_strings. The comment is the last piece, so the queue is empty after it.
+static bool scan_interpolation_comment(Scanner *scanner, TSLexer *lexer) {
+  TemplateLexer raw = {.interpolation = true,
+                       .literal = scanner->literal_strings & 1,
+                       .verbatim = in_verbatim_interpolation(scanner)};
+  if (lexer->eof(lexer) || decode_character(&raw, lexer) != '/') {
+    return false;
+  }
+
+  lexer->result_symbol = INTERPOLATION_COMMENT;
+  // After a '}', the token's end stays before it.
+  bool brace = false;
+  while (!lexer->eof(lexer)) {
+    if (!brace) {
+      lexer->mark_end(lexer);
+    }
+    bool closing = decode_character(&raw, lexer) == '}';
+    if (brace && closing) {
+      scanner->literal_strings = 0;
+      return true;
+    }
+    brace = closing;
+  }
+  return false;
+}
+
+// The rest of the "}}" that ends an interpolation after its first '}'. A reference can write
+// either brace, unless the interpolation reads references as written.
+static bool scan_interpolation_end(Scanner *scanner, TSLexer *lexer, PendingText pending,
+                                   bool verbatim) {
+  if (verbatim && lexer->lookahead == '}') {
+    advance(lexer);
+  } else if (verbatim || !read_closing_brace(lexer)) {
+    return false;
+  }
+  lexer->mark_end(lexer);
+  pop_tag(scanner);
+  scanner->literal_strings = 0;
+  scanner->piece = 0;
+  if (pending.kind == AFTER_EXPRESSION) {
+    scanner->text = (PendingText){IN_INTERPOLATION_TOKEN, pending.lexer};
+  }
+  lexer->result_symbol = INTERPOLATION_END;
+  return true;
+}
+
+// The "}}" that ends an interpolation, or the "//" that starts a comment before it.
+static bool scan_interpolation_close(Scanner *scanner, TSLexer *lexer, PendingText pending,
+                                     const bool *valid_symbols) {
+  if (!in_interpolation(scanner)) {
+    return false;
+  }
+  // References to whitespace, and whitespace after them, start a comment too, because the internal
+  // lexer would read them with the '/' as a division. Before the "}}", _whitespace_references
+  // takes them.
+  TemplateLexer raw = {.interpolation = true, .verbatim = in_verbatim_interpolation(scanner)};
+  bool spaced = false;
+  int32_t c = decode_character(&raw, lexer);
+  while (c == WHITESPACE_REFERENCE || (spaced && is_html_whitespace(c))) {
+    if (lexer->eof(lexer)) {
+      return false;
+    }
+    spaced = true;
+    c = decode_character(&raw, lexer);
+  }
+  if (c == '}' && !spaced && valid_symbols[INTERPOLATION_END]) {
+    return scan_interpolation_end(scanner, lexer, pending, raw.verbatim);
+  }
+  if (c == '/' && valid_symbols[INTERPOLATION_COMMENT] && !valid_symbols[INTERPOLATION_START]) {
+    return scan_interpolation_comment(scanner, lexer);
+  }
+  return false;
+}
+
+// The opening quote of a string literal in single or double quotes in an interpolation that holds a
+// '&', where the grammar's own rules can't tell how Angular decodes it. It takes its start state
+// from literal_strings. The string's characters, escapes and closing quote come next
+// (scan_reference_string_piece).
+static bool scan_reference_string_start(Scanner *scanner, TSLexer *lexer,
+                                        const bool *valid_symbols) {
+  TemplateLexer raw = {.interpolation = true, .literal = scanner->literal_strings & 1};
+  // References to whitespace before the quote, and whitespace after them, start the token too.
+  bool ampersand;
+  int32_t quote;
+  bool spaced = false;
+  for (;;) {
+    ampersand = lexer->lookahead == '&';
+    quote = decode_character(&raw, lexer);
+    if (quote != WHITESPACE_REFERENCE && !(spaced && is_html_whitespace(quote))) {
+      break;
+    }
+    spaced = true;
+    if (lexer->eof(lexer)) {
+      return false;
+    }
+  }
+  if ((quote != '"' && quote != '\'') || !valid_symbols[REFERENCE_STRING_START]) {
+    return false;
+  }
+  lexer->mark_end(lexer);
+  bool literal = raw.literal;
+  StringLiteral string = read_string_literal(&raw, lexer, quote, ampersand);
+  if (!string.quote || !string.ampersand) {
+    return false;
+  }
+  scanner->literal_strings >>= 1;
+  scanner->piece = quote;
+  scanner->piece_literal = literal;
+  lexer->result_symbol = REFERENCE_STRING_START;
+  return true;
+}
+
+// The characters up to a backslash or the closing quote, an escape or the closing quote of the
+// string that scan_reference_string_start opened.
+static bool scan_reference_string_piece(Scanner *scanner, TSLexer *lexer) {
+  int32_t quote = scanner->piece;
+  if ((quote != '"' && quote != '\'') || lexer->eof(lexer)) {
+    return false;
+  }
+  TemplateLexer raw = {.interpolation = true, .literal = scanner->piece_literal};
+  int32_t c = decode_character(&raw, lexer);
+  if (c == quote) {
+    lexer->mark_end(lexer);
+    scanner->piece = 0;
+    lexer->result_symbol = REFERENCE_STRING_END;
+    return true;
+  }
+  if (c == '\\') {
+    if (!read_escape(&raw, lexer, NULL)) {
+      return false;
+    }
+    lexer->mark_end(lexer);
+    scanner->piece_literal = raw.literal;
+    lexer->result_symbol = ESCAPE;
+    return true;
+  }
+  bool literal = raw.literal;
+  for (;;) {
+    lexer->mark_end(lexer);
+    literal = raw.literal;
+    if (lexer->eof(lexer)) {
+      break;
+    }
+    c = decode_character(&raw, lexer);
+    if (c == quote || c == '\\') {
+      break;
+    }
+  }
+  scanner->piece_literal = literal;
+  lexer->result_symbol = REFERENCE_STRING_CHARS;
+  return true;
+}
+
+// The pattern of a regular expression where Angular decodes references, up to the '/' that ends it
+// outside a class. The expression lexer reads the decoded text, where a reference can write any
+// character (scanRegex in packages/compiler/src/expression_parser/lexer.ts), and a line break
+// doesn't end the pattern. In an interpolation the pattern can't hold the "}}" that ends it, and a
+// pattern that holds a '&' takes the parser's state at its start from literal_strings. With
+// `verbatim`, in an interpolation that reads references as written, nothing decodes, and the token
+// ends before a "}}", so the expression has no closing '/' where Angular ends the interpolation.
+// Otherwise the grammar's own pattern, which a block parameter uses, would read on past it.
+static bool scan_regular_expression_pattern(Scanner *scanner, TSLexer *lexer, bool verbatim) {
+  bool interpolation = in_interpolation(scanner);
+  TemplateLexer raw = {.interpolation = interpolation,
+                       .literal = interpolation && scanner->literal_strings & 1,
+                       .verbatim = verbatim};
+  bool ampersand = false;
+  bool escaped = false;
+  bool in_class = false;
+  int32_t previous = 0;
+  lexer->result_symbol = verbatim ? RAW_REGULAR_EXPRESSION_PATTERN : DECODED_REGULAR_EXPRESSION_PATTERN;
+  for (;;) {
+    if (!verbatim || previous != '}' || lexer->lookahead != '}') {
+      lexer->mark_end(lexer);
+    }
+    if (lexer->eof(lexer)) {
+      return false;
+    }
+    // A NUL in text that keeps it is the end of the input to the expression lexer.
+    if (verbatim && lexer->lookahead == '\0') {
+      return false;
+    }
+    ampersand = ampersand || at_reference(&raw, lexer);
+    int32_t c = decode_character(&raw, lexer);
+    if (interpolation && previous == '}' && c == '}') {
+      return verbatim;
+    }
+    if (escaped) {
+      escaped = false;
+    } else if (c == '\\') {
+      escaped = true;
+    } else if (c == '[') {
+      in_class = true;
+    } else if (c == ']') {
+      in_class = false;
+    } else if (c == '/' && !in_class) {
+      if (previous == 0) {
+        return false;
+      }
+      if (interpolation && ampersand) {
+        scanner->literal_strings >>= 1;
+      }
+      return true;
+    }
+    previous = c;
+  }
+}
+
+// Whitespace to the expression lexer: every character up to a space, and U+00A0, after which it
+// skips chars.isWhitespace (scanToken in packages/compiler/src/expression_parser/lexer.ts).
+static bool is_expression_space(int32_t c) { return c <= ' ' || c == 0xA0; }
+
+// Whitespace in an interpolation in style text, which keeps every character, that the grammar's
+// whitespace doesn't take. The internal lexer can't read U+0000 to U+0008, and after U+000E to
+// U+001F it would read the "}}" as two braces, so this takes a run of whitespace that holds one of
+// them. Right after the "{{", such a run before the "}}" or a comment is an empty expression, which
+// Angular accepts, because JavaScript's trim keeps those characters. Only a blank expression is an
+// error (splitInterpolation in expression_parser/parser.ts).
+static bool scan_raw_expression_space(TSLexer *lexer, const bool *valid_symbols) {
+  while ((lexer->lookahead >= '\t' && lexer->lookahead <= '\r') || lexer->lookahead == ' ' ||
+         lexer->lookahead == 0xA0) {
+    skip(lexer);
+  }
+  if (lexer->eof(lexer) || lexer->lookahead > 0x1F ||
+      (lexer->lookahead > 8 && lexer->lookahead < 0x0E)) {
+    return false;
+  }
+  while (!lexer->eof(lexer) && is_expression_space(lexer->lookahead)) {
+    advance(lexer);
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = RAW_EXPRESSION_SPACE;
+  if (valid_symbols[RAW_EMPTY_EXPRESSION]) {
+    int32_t first = lexer->lookahead;
+    if (first == '}' || first == '/') {
+      advance(lexer);
+      if (lexer->lookahead == first) {
+        lexer->result_symbol = RAW_EMPTY_EXPRESSION;
+      }
+    }
+  }
+  return true;
+}
+
+// An escape in a string that the parser reads whole. A binding decodes every reference, so one can
+// write the backslash too. A string in an interpolation gets here only without a '&'.
+static bool scan_escape(Scanner *scanner, TSLexer *lexer, bool verbatim) {
+  TemplateLexer raw = {.interpolation = in_interpolation(scanner), .verbatim = verbatim};
+  if (lexer->eof(lexer) || decode_character(&raw, lexer) != '\\' ||
+      !read_escape(&raw, lexer, NULL)) {
+    return false;
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = verbatim ? RAW_ESCAPE : ESCAPE;
+  return true;
+}
+
+// The characters of a template literal up to a backtick, a "${", a backslash or the end, or an
+// escape, where a reference can write any of them. The expression lexer reads the decoded text
+// (scanTemplateLiteralPart in packages/compiler/src/expression_parser/lexer.ts). Whether a '$'
+// starts a "${" shows only after it. When a reference follows a '$' that the token's end can no
+// longer come right after, and that reference ends the characters, the token ends before the '$'
+// and the next one starts there. A "${" that a reference writes is a token of its own, so the
+// segment's last token comes from here even when the segment has no characters. So is a closing
+// backtick that a reference writes, because whether it decodes depends on the parser's state, which
+// only these tokens track. In an interpolation, the segment's first token takes the parser's state
+// from literal_strings when the segment holds a '&', and each later token goes on from where the
+// last one ended.
+static bool scan_template_piece(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
+                                bool verbatim) {
+  bool interpolation = in_interpolation(scanner);
+  bool first = scanner->piece != '`';
+  TemplateLexer raw = {
+      .interpolation = interpolation,
+      .literal = interpolation && (first ? scanner->literal_strings & 1 : scanner->piece_literal),
+      .verbatim = verbatim};
+  enum TokenType escape = verbatim ? RAW_ESCAPE : ESCAPE;
+  TemplateSegment segment = {0};
+  SegmentStep step = SEGMENT_CHARACTER;
+  bool empty = true;
+  // After a '$' whose role is still open, and whether the token's end is marked after it.
+  bool dollar = false;
+  bool dollar_marked = false;
+  // Whether a reference writes the '$' or the '{' of the "${" that ends the segment, or the backtick.
+  bool reference_substitution = false;
+  bool reference_backtick = false;
+  // Whether the segment goes on after the token, and the parser's state at the token's end.
+  bool goes_on = false;
+  bool literal = raw.literal;
+  lexer->result_symbol = verbatim ? RAW_TEMPLATE_CHARS : TEMPLATE_CHARS;
+  lexer->mark_end(lexer);
+  for (;;) {
+    // The expression lexer reads a NUL as the end of the input (scanTemplateLiteralPart).
+    if (lexer->eof(lexer) || lexer->lookahead == 0) {
+      lexer->mark_end(lexer);
+      literal = raw.literal;
+      empty = empty && !dollar;
+      break;
+    }
+    if (dollar && !dollar_marked && !at_reference(&raw, lexer)) {
+      if (lexer->lookahead == '{') {
+        step = template_segment_step(&segment, decode_character(&raw, lexer), false);
+        reference_substitution = segment.dollar_ampersand;
+        break;
+      }
+      lexer->mark_end(lexer);
+      literal = raw.literal;
+      dollar = false;
+      empty = false;
+    } else if (!dollar) {
+      lexer->mark_end(lexer);
+      literal = raw.literal;
+    }
+    bool after_dollar = dollar;
+    bool at_ampersand = at_reference(&raw, lexer);
+    step = template_segment_step(&segment, decode_character(&raw, lexer), at_ampersand);
+    reference_backtick = step == SEGMENT_END_BACKTICK && at_ampersand;
+    dollar = false;
+    if (step == SEGMENT_END_SUBSTITUTION) {
+      reference_substitution = segment.dollar_ampersand || at_ampersand;
+      break;
+    }
+    if (after_dollar && !dollar_marked && step != SEGMENT_CHARACTER) {
+      goes_on = true;
+      break;
+    }
+    if (after_dollar) {
+      empty = false;
+    }
+    if (step == SEGMENT_END_BACKTICK) {
+      break;
+    }
+    if (step == SEGMENT_ESCAPE && !empty) {
+      goes_on = true;
+      break;
+    }
+    if (step == SEGMENT_ESCAPE) {
+      if (!valid_symbols[escape] || !read_escape(&raw, lexer, &segment)) {
+        return false;
+      }
+      lexer->mark_end(lexer);
+      literal = raw.literal;
+      lexer->result_symbol = escape;
+      empty = false;
+      // The segment ends after the escape at the end of input, a backtick or a "${". A '$' before
+      // anything else is a character that the next token reads.
+      bool at_end = lexer->eof(lexer);
+      bool after_dollar = false;
+      step = SEGMENT_CHARACTER;
+      for (unsigned i = 0; i < 2 && !lexer->eof(lexer); i++) {
+        at_ampersand = at_reference(&raw, lexer);
+        step = template_segment_step(&segment, decode_character(&raw, lexer), at_ampersand);
+        reference_backtick = step == SEGMENT_END_BACKTICK && at_ampersand;
+        if (step != SEGMENT_DOLLAR) {
+          break;
+        }
+        after_dollar = true;
+      }
+      reference_substitution =
+          step == SEGMENT_END_SUBSTITUTION && (segment.dollar_ampersand || at_ampersand);
+      goes_on = !at_end && step != (after_dollar ? SEGMENT_END_SUBSTITUTION : SEGMENT_END_BACKTICK);
+      break;
+    }
+    if (step == SEGMENT_DOLLAR) {
+      dollar = true;
+      dollar_marked = empty && at_reference(&raw, lexer);
+      if (dollar_marked) {
+        lexer->mark_end(lexer);
+        literal = raw.literal;
+      }
+      continue;
+    }
+    empty = false;
+  }
+  if (reference_backtick && empty) {
+    if (!valid_symbols[REFERENCE_TEMPLATE_END]) {
+      return false;
+    }
+    lexer->mark_end(lexer);
+    lexer->result_symbol = REFERENCE_TEMPLATE_END;
+    empty = false;
+  } else if (reference_backtick) {
+    goes_on = true;
+  }
+  if (reference_substitution && empty) {
+    if (!valid_symbols[TEMPLATE_SUBSTITUTION_START]) {
+      return false;
+    }
+    lexer->mark_end(lexer);
+    lexer->result_symbol = TEMPLATE_SUBSTITUTION_START;
+    empty = false;
+  } else if (reference_substitution) {
+    goes_on = true;
+  }
+  if (empty) {
+    return false;
+  }
+  scanner->piece = goes_on ? '`' : 0;
+  scanner->piece_literal = literal;
+  if (first) {
+    // The segment's piece is in the queue when the segment holds a '&', which may come after the
+    // token.
+    while (goes_on && step != SEGMENT_END_BACKTICK && step != SEGMENT_END_SUBSTITUTION &&
+           !lexer->eof(lexer)) {
+      bool at_ampersand = at_reference(&raw, lexer);
+      step = template_segment_step(&segment, decode_character(&raw, lexer), at_ampersand);
+    }
+    if (segment.ampersand) {
+      scanner->literal_strings >>= 1;
+    }
+  }
+  return true;
+}
+
+// isNameEnd in packages/compiler/src/ml_parser/lexer.ts.
+static bool is_unquoted_value_end(int32_t c) {
+  return is_html_whitespace(c) || c == '>' || c == '<' || c == '/' || c == '\'' || c == '"' ||
+         c == '=' || c == '\0';
+}
+
+// Angular's HTML lexer ends a quoted attribute value at the next quote of its kind
+// (_consumeAttributeValue in packages/compiler/src/ml_parser/lexer.ts). The expression lexer then
+// reads the decoded value (packages/compiler/src/expression_parser/lexer.ts). If that quote falls in
+// a string, a template literal or a regular expression, the expression has no end there.
+
+// Where a "//" outside quotes starts a comment, which the parser cuts off before the expression
+// lexer reads the value (_commentStart in packages/compiler/src/expression_parser/parser.ts). A
+// backslash hides the character after it.
+typedef struct {
+  int32_t quote;
+  bool escaped;
+  // The last character was a '/' outside quotes.
+  bool slash;
+} CommentStart;
+
+// Takes the next decoded character and says whether it completes the "//" that starts a comment.
+static bool comment_starts_with(CommentStart *start, int32_t c) {
+  bool slash = start->slash;
+  start->slash = false;
+  if (start->escaped) {
+    start->escaped = false;
+  } else if (c == '\\') {
+    start->escaped = true;
+  } else if (!start->quote && c == '/') {
+    start->slash = true;
+    return slash;
+  } else if (start->quote == c) {
+    start->quote = 0;
+  } else if (!start->quote && is_quote(c)) {
+    start->quote = c;
+  }
+  return false;
+}
+
+// The decoded text of a binding value, as far as the expression lexer and the parser's comment
+// search need it.
+typedef struct {
+  CommentStart comment;
+  bool in_comment;
+  Pieces pieces;
+} ValueCode;
+
+static void value_code_step(ValueCode *code, int32_t c) {
+  code->in_comment = code->in_comment || comment_starts_with(&code->comment, c);
+  if (!code->in_comment) {
+    pieces_step(&code->pieces, c, false, false, false);
+  }
+}
+
+// Whether the value from here ends at `quote` in code or in a comment. The template lexer decodes
+// every reference in the value (_consumeEntity), and the expression lexer finds strings, template
+// literals and regular expressions in the decoded text as it does in an interpolation (Pieces).
+static bool value_ends_in_code(TSLexer *lexer, int32_t quote) {
+  ValueCode code = {0};
+  while (!lexer->eof(lexer) && lexer->lookahead != quote) {
+    int32_t c = lexer->lookahead;
+    consume(lexer);
+    if (c != '&') {
+      value_code_step(&code, c);
+      continue;
+    }
+    Reference reference = read_reference(lexer, false);
+    if (reference.terminated) {
+      value_code_step(&code, reference.character);
+      continue;
+    }
+    // A '&' that no ';' ends is text, and the name after it is code, as in "a &&b / 2".
+    value_code_step(&code, '&');
+    for (const char *name = reference.name; *name; name++) {
+      value_code_step(&code, *name);
+    }
+  }
+  // Past the deepest substitution Pieces reads nothing, so the value counts as ending in code.
+  return lexer->lookahead == quote &&
+         (code.in_comment || code.pieces.quote == -1 ||
+          (code.pieces.quote == 0 && code.pieces.depth == 0));
+}
+
+// The end of an unquoted binding value, after any whitespace that references write at the end of
+// the expression, which the internal lexer would read with the '>' or '/' after it as an operator.
+static bool scan_unquoted_value_end(TSLexer *lexer) {
+  lexer->result_symbol = UNQUOTED_VALUE_END;
+  TemplateLexer raw = {0};
+  while (lexer->lookahead == '&') {
+    if (decode_character(&raw, lexer) != WHITESPACE_REFERENCE) {
+      return false;
+    }
+    lexer->mark_end(lexer);
+  }
+  return is_unquoted_value_end(lexer->lookahead);
+}
+
+// The opening quote of a binding value. A value with nothing in it is an empty quoted string.
+static bool scan_quoted_binding_start(TSLexer *lexer, const bool *valid_symbols) {
+  int32_t quote = lexer->lookahead;
+  advance(lexer);
+  lexer->mark_end(lexer);
+  if (lexer->lookahead == quote && valid_symbols[EMPTY_QUOTED_STRING]) {
+    advance(lexer);
+    lexer->mark_end(lexer);
+    lexer->result_symbol = EMPTY_QUOTED_STRING;
+    return true;
+  }
+  lexer->result_symbol = quote == '"' ? DOUBLE_QUOTED_BINDING_START : SINGLE_QUOTED_BINDING_START;
+  return value_ends_in_code(lexer, quote);
+}
+
+// Reads the next character of an attribute value as read_character does, and says whether it is a
+// character reference that the lexer makes an entity of: one outside an interpolation token.
+static int32_t read_value_character(TemplateLexer *raw, Context context, TSLexer *lexer,
+                                    bool *entity) {
+  *entity = false;
+  if (raw->interpolation || raw->step != RAW_CHECK || lexer->lookahead != '&') {
+    return read_character(raw, context, lexer);
+  }
+  advance(lexer);
+  Reference reference = read_reference(lexer, false);
+  *entity = reference.entity;
+  return reference.character;
+}
+
+// A part of an attribute value. Angular's lexer reads the value up to its end with interpolations
+// and entities in it (_consumeAttributeValue and _consumeWithInterpolation in
+// packages/compiler/src/ml_parser/lexer.ts), and the binding parser splits the decoded value. Text
+// ends before a "{{" that the parser closes within the value, and before an entity, which the
+// grammar's entity reads. After a "{{" without an end, the rest of the value is text. After an
+// interpolation whose interpolation token goes on, such as "{{ a //}}", the lexer reads on in that
+// token, where a backslash hides the next character from the end of the value.
+//
+// A '{' that an entity follows is text up to the entity, unless the entity is a '{' and the two
+// start an interpolation that the parser closes. Only the text after the entity tells, so the
+// scanner reads on, ends the text before the '{' or returns an empty BRACE_BEFORE_ENTITY there,
+// and keeps what it found for the next token. The grammar joins the text on both sides of that
+// end, as Angular's lexer joins neighboring text tokens (mergeTextTokens).
+static bool scan_attribute_value(Scanner *scanner, TSLexer *lexer, Context context,
+                                 enum TokenType text_symbol, PendingText pending) {
+  lexer->result_symbol = text_symbol;
+  lexer->mark_end(lexer);
+  TemplateLexer raw = pending.kind == IN_INTERPOLATION_TOKEN ? pending.lexer : (TemplateLexer){0};
+  bool text = false;
+  for (;;) {
+    TemplateLexer before = raw;
+    bool entity;
+    int32_t c = read_value_character(&raw, context, lexer, &entity);
+    if (c == END_OF_TEXT) {
+      return text;
+    }
+    if (c == '{' && may_be_brace(lexer)) {
+      if (pending.kind == BRACE_TEXT) {
+        lexer->mark_end(lexer);
+        return true;
+      }
+      bool second_entity;
+      c = read_value_character(&raw, context, lexer, &second_entity);
+      if (!entity && second_entity && pending.kind != BRACE_INTERPOLATION) {
+        uint32_t literal_strings;
+        bool closes = c == '{' && interpolation_closes(&raw, context, lexer, &literal_strings);
+        scanner->text = (PendingText){closes ? BRACE_INTERPOLATION : BRACE_TEXT};
+        if (!text) {
+          lexer->result_symbol = BRACE_BEFORE_ENTITY;
+        }
+        return true;
+      }
+      if (c == '{') {
+        if (!text) {
+          lexer->mark_end(lexer);
+        }
+        uint32_t literal_strings;
+        if (interpolation_closes(&raw, context, lexer, &literal_strings)) {
+          if (text && before.interpolation) {
+            scanner->text = (PendingText){IN_INTERPOLATION_TOKEN, before};
+          } else if (!text) {
+            array_push(&scanner->tags, ((Tag){.type = INTERPOLATION}));
+            if (raw.interpolation) {
+              scanner->text = (PendingText){AFTER_EXPRESSION, raw};
+            }
+            scanner->literal_strings = literal_strings;
+            scanner->piece = 0;
+            lexer->result_symbol = INTERPOLATION_START;
+          }
+          return true;
+        }
+        if (entity) {
+          return text;
+        }
+        // Only a "{{" written as itself starts an interpolation token, which takes the rest.
+        lexer->mark_end(lexer);
+        return true;
+      }
+    }
+    if (entity) {
+      return text;
+    }
+    lexer->mark_end(lexer);
+    text = true;
+    if (c == END_OF_TEXT) {
+      return true;
+    }
+  }
+}
+
+// After a `<` that starts no tag, marks the end after it. The text rule reads such a `<` only with
+// a text character after the whitespace that follows it, so returns whether none follows.
+static bool lone_less_than(TSLexer *lexer) {
+  lexer->mark_end(lexer);
+  while (iswspace(lexer->lookahead) || lexer->lookahead == 0xA0) {
+    advance(lexer);
+  }
+  int32_t c = lexer->lookahead;
+  return c == '\0' || c == '<' || c == '{' || c == '}' || c == '@' || c == '&';
+}
+
+// Angular reads a run of text up to a tag start, `{`, `}`, a block start, `@let`, a character
+// reference or the end as one text node (_isTextEnd and _consumeWithInterpolation in
+// ml_parser/lexer.ts). The text rule stops before every `@` and `&`, and before a lone `<`. So a run
+// that holds a lone `<`, `@` or `&` is this token, the whole run. A run without one is left to the
+// text rule. With `lone`, the caller has read a lone character at the start of the run.
+// A "{{" that the parser finds no end for, written with braces or references, does not end the
+// run: the run up to it becomes the start of the text node that holds the "{{" and the rest.
+static bool scan_text_run(Scanner *scanner, TSLexer *lexer, bool lone, const bool *valid_symbols) {
+  TemplateLexer raw = {0};
+  for (;;) {
+    TemplateLexer before = raw;
+    int32_t c = read_plain_text_character(&raw, lexer);
+    if (c == '{') {
+      if (read_character(&raw, IN_TEXT, lexer) == '{' &&
+          scan_unclosed_start_after_text(scanner, lexer, raw, before, valid_symbols)) {
+        return true;
+      }
+      break;
+    }
+    if (c == END_OF_TEXT) {
+      break;
+    }
+    if (c == '<') {
+      lone = lone_less_than(lexer) || lone;
+    } else if (c == '@' || c == '&') {
+      lone = true;
+      lexer->mark_end(lexer);
+    } else if (!iswspace(c) && c != 0xA0) {
+      lexer->mark_end(lexer);
+    }
+  }
+  if (!lone) {
+    return false;
+  }
+  lexer->result_symbol = TEXT_RUN;
+  return true;
+}
+
+// Text that starts with `&`. A `&` that starts no character reference starts a text run. A
+// reference is a token of its own, unless it is the first brace of a "{{".
+static bool scan_text_at_ampersand(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
+  advance(lexer);
+  Reference reference = read_reference(lexer, false);
+  if (!reference.terminated) {
+    lexer->mark_end(lexer);
+    return scan_text_run(scanner, lexer, true, valid_symbols);
+  }
+  TemplateLexer raw = {0};
+  return reference.character == '{' && valid_symbols[INTERPOLATION_START] &&
+         read_character(&raw, IN_TEXT, lexer) == '{' &&
+         scan_text_interpolation(scanner, lexer, raw, valid_symbols);
+}
+
+// Angular reads an attribute name up to a character that ends a name, and after a `[` only a
+// newline ends it while brackets are open (_consumeAttributeName in lexer.ts). The name is a binding
+// only when it ends with the closing delimiter and has a name inside (r3_template_transform.ts), so
+// any other name that starts with `(` or `[` is a plain attribute name, and so is any name that
+// starts with `)` or `]`.
+static bool scan_unbound_attribute_name(TSLexer *lexer) {
+  int32_t first = lexer->lookahead, second = 0, before_last = 0, last = 0;
+  unsigned length = 0;
+  int open_brackets = 0;
+  while (!lexer->eof(lexer) && lexer->lookahead != 0) {
+    int32_t c = lexer->lookahead;
+    if (first == '[') {
+      if (c == '[') {
+        open_brackets++;
+      } else if (c == ']') {
+        open_brackets--;
+      }
+      if (open_brackets > 0 ? c == '\n' || c == '\r' : is_name_end(c)) {
+        break;
+      }
+    } else if (is_name_end(c)) {
+      break;
+    }
+    if (length == 1) {
+      second = c;
+    }
+    before_last = last;
+    last = c;
+    length++;
+    advance(lexer);
+  }
+  bool binding = first == '[' && second == '('
+                     ? length > 4 && before_last == ')' && last == ']'
+                     : (first == '[' || first == '(') && length > 2 &&
+                           last == (first == '[' ? ']' : ')');
+  if (binding) {
+    return false;
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = UNBOUND_ATTRIBUTE_NAME;
+  return true;
+}
+
+// The token that takes pending text: value text, the rest of textarea or title content after a
+// "{{" without an end, or text. Text ends before a tag, a comment, a block outside the
+// interpolation token, a '}' or the end of input, which other tokens read.
+static bool take_pending(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
+                         PendingText pending) {
+  if (valid_symbols[DOUBLE_QUOTED_VALUE_TEXT]) {
+    return scan_attribute_value(scanner, lexer, IN_DOUBLE_QUOTED_VALUE, DOUBLE_QUOTED_VALUE_TEXT,
+                                pending);
+  }
+  if (valid_symbols[SINGLE_QUOTED_VALUE_TEXT]) {
+    return scan_attribute_value(scanner, lexer, IN_SINGLE_QUOTED_VALUE, SINGLE_QUOTED_VALUE_TEXT,
+                                pending);
+  }
+  if (valid_symbols[UNQUOTED_VALUE_TEXT]) {
+    return !(valid_symbols[UNQUOTED_VALUE_END] && is_unquoted_value_end(lexer->lookahead)) &&
+           scan_attribute_value(scanner, lexer, IN_UNQUOTED_VALUE, UNQUOTED_VALUE_TEXT, pending);
+  }
+  if ((pending.kind != IN_INTERPOLATION_TOKEN && pending.kind != AFTER_UNCLOSED_START) ||
+      !valid_symbols[INTERPOLATION_TEXT]) {
+    return false;
+  }
+  while (iswspace(lexer->lookahead) || lexer->lookahead == 0xA0) {
+    skip(lexer);
+  }
+  lexer->mark_end(lexer);
+  // A `&` in textarea or title content starts a token of its own, while style text decodes none.
+  if (in_escapable_raw_text(scanner, valid_symbols)) {
+    return pending.kind == AFTER_UNCLOSED_START &&
+           (lexer->lookahead != '&' || tag_content_type(array_back(&scanner->tags)) == STYLE) &&
+           scan_escapable_raw_text(scanner, lexer, valid_symbols, true);
+  }
+  if (lexer->eof(lexer)) {
+    return false;
+  }
+  bool text = false;
+  int32_t c = lexer->lookahead;
+  if (c == '<' || (c == '@' && !pending.lexer.interpolation)) {
+    // The template lexer reads a '<' or '@' that starts no tag or block without changing its state.
+    advance(lexer);
+    if (c == '<' ? is_tag_start(lexer->lookahead) : block_follows(lexer)) {
+      return false;
+    }
+    lexer->mark_end(lexer);
+    text = true;
+  }
+  return scan_pending_text(scanner, lexer, pending, valid_symbols, text);
+}
+
+// The token after one that left pending text for it. Tree-sitter keeps the scanner's state only
+// after a token the scanner returns, so when no token takes the text, an empty PENDING_END drops it
+// before the internal lexer reads on. take_pending marks the end where it starts, and its readers
+// move the mark only for a token they return, so PENDING_END stays empty.
+static bool scan_pending(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols,
+                         PendingText pending) {
+  if (!valid_symbols[RAW_TEXT] && take_pending(scanner, lexer, valid_symbols, pending)) {
+    return true;
+  }
+  scanner->text = (PendingText){0};
+  lexer->result_symbol = PENDING_END;
+  return true;
+}
+
 static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
+  PendingText pending = scanner->text;
+  // Only AFTER_EXPRESSION lasts past the next token, up to the end of its interpolation.
+  bool to_interpolation_end = pending.kind == AFTER_EXPRESSION && in_interpolation(scanner);
+  if (pending.kind != NO_PENDING_TEXT && !to_interpolation_end) {
+    scanner->text = (PendingText){0};
+    return scan_pending(scanner, lexer, valid_symbols, pending);
+  }
+
+  bool closed_before_tag = scanner->closed_before_tag;
+  scanner->closed_before_tag = false;
+
   if (valid_symbols[RAW_TEXT] && !valid_symbols[START_TAG_NAME] &&
       !valid_symbols[END_TAG_NAME]) {
     return scan_raw_text(scanner, lexer);
   }
 
-  while (iswspace(lexer->lookahead)) {
+  if (valid_symbols[DECLARATION_TEXT] && !valid_symbols[START_TAG_NAME]) {
+    return scan_declaration_text(lexer);
+  }
+
+  if ((valid_symbols[TEMPLATE_CHARS] || valid_symbols[RAW_TEMPLATE_CHARS]) &&
+      !valid_symbols[RAW_TEXT]) {
+    return scan_template_piece(scanner, lexer, valid_symbols, valid_symbols[RAW_TEMPLATE_CHARS]);
+  }
+
+  if (valid_symbols[REFERENCE_STRING_END] && !valid_symbols[RAW_TEXT]) {
+    return scan_reference_string_piece(scanner, lexer);
+  }
+
+  if (valid_symbols[DECODED_REGULAR_EXPRESSION_PATTERN] && !valid_symbols[RAW_TEXT]) {
+    return scan_regular_expression_pattern(scanner, lexer, false);
+  }
+
+  // Elsewhere, a block parameter or a `@let` value, the grammar reads the pattern up to a `;`.
+  if (valid_symbols[RAW_REGULAR_EXPRESSION_PATTERN] && !valid_symbols[RAW_TEXT] &&
+      in_verbatim_interpolation(scanner)) {
+    return scan_regular_expression_pattern(scanner, lexer, true);
+  }
+
+  // Not in a string or a template literal, whose escapes are valid there.
+  if (valid_symbols[RAW_EXPRESSION_SPACE] && !valid_symbols[RAW_ESCAPE] &&
+      is_expression_space(lexer->lookahead) && in_verbatim_interpolation(scanner) &&
+      scan_raw_expression_space(lexer, valid_symbols)) {
+    return true;
+  }
+
+  if (valid_symbols[ESCAPE] && !valid_symbols[RAW_TEXT] &&
+      (lexer->lookahead == '\\' || lexer->lookahead == '&')) {
+    return scan_escape(scanner, lexer, false);
+  }
+
+  if (valid_symbols[RAW_ESCAPE] && !valid_symbols[RAW_TEXT] && lexer->lookahead == '\\') {
+    return scan_escape(scanner, lexer, true);
+  }
+
+  if (valid_symbols[UNQUOTED_VALUE_END] && !valid_symbols[RAW_TEXT] &&
+      (is_unquoted_value_end(lexer->lookahead) || lexer->lookahead == '&')) {
+    return scan_unquoted_value_end(lexer);
+  }
+
+  if (valid_symbols[DOUBLE_QUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    return scan_attribute_value(scanner, lexer, IN_DOUBLE_QUOTED_VALUE, DOUBLE_QUOTED_VALUE_TEXT,
+                                (PendingText){0});
+  }
+
+  if (valid_symbols[SINGLE_QUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    return scan_attribute_value(scanner, lexer, IN_SINGLE_QUOTED_VALUE, SINGLE_QUOTED_VALUE_TEXT,
+                                (PendingText){0});
+  }
+
+  bool after_whitespace = false;
+  // Angular closes a void element before anything that follows its start tag (_closeVoidElement and
+  // isClosedByChild in ml_parser/parser.ts), except an ICU expansion, which it adds to the element,
+  // and a doctype or a processing instruction, which its tree builder skips.
+  if (valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[RAW_TEXT] && void_element_open(scanner)) {
+    lexer->mark_end(lexer);
+    int32_t first = lexer->lookahead;
+    if (first == '{' || first == '<') {
+      advance(lexer);
+      int32_t second = lexer->lookahead;
+      if (first == '<' && second == '?') {
+        return valid_symbols[PROCESSING_INSTRUCTION] && scan_processing_instruction(lexer);
+      }
+      if (first == '{' && second != '{') {
+        return false;
+      }
+      if (first == '<' && second == '!') {
+        advance(lexer);
+        if (lexer->lookahead != '-' && lexer->lookahead != '[') {
+          return false;
+        }
+      }
+      // A start tag, `<` and an ASCII letter (_consumeTagOpen in ml_parser/lexer.ts), closes the
+      // element as its parent.
+      scanner->closed_before_tag = first == '<' && (second | 0x20) >= 'a' && (second | 0x20) <= 'z';
+    }
+    pop_tag(scanner);
+    lexer->result_symbol = IMPLICIT_END_TAG;
+    return true;
+  }
+
+  // U+00A0 is whitespace in the extras too, so a token after it, such as the `@` of a block, still
+  // comes from this scanner.
+  while (iswspace(lexer->lookahead) || lexer->lookahead == 0xA0) {
     skip(lexer);
+    after_whitespace = true;
+  }
+
+  if (valid_symbols[ICU_CASE_START] && !valid_symbols[RAW_TEXT] && lexer->lookahead == '{') {
+    advance(lexer);
+    array_push(&scanner->tags, ((Tag){.type = ICU_CASE}));
+    lexer->result_symbol = ICU_CASE_START;
+    return true;
+  }
+
+  if (valid_symbols[ICU_CASE_END] && !valid_symbols[RAW_TEXT] && lexer->lookahead == '}' &&
+      scanner->tags.size > 0 && array_back(&scanner->tags)->type == ICU_CASE) {
+    advance(lexer);
+    pop_tag(scanner);
+    lexer->result_symbol = ICU_CASE_END;
+    return true;
+  }
+
+  // Right after a binding's closing bracket, a `)` or `]` would go on with that binding's name, so
+  // it starts a name only after whitespace.
+  if (valid_symbols[UNBOUND_ATTRIBUTE_NAME] && !valid_symbols[RAW_TEXT] &&
+      (lexer->lookahead == '(' || lexer->lookahead == '[' ||
+       (after_whitespace && (lexer->lookahead == ')' || lexer->lookahead == ']')))) {
+    return scan_unbound_attribute_name(lexer);
+  }
+
+  // An `=` followed by a character that ends a name has an empty value (_consumeAttributeValue and
+  // isNameEnd in packages/compiler/src/ml_parser/lexer.ts).
+  if (valid_symbols[EMPTY_ATTRIBUTE_VALUE] && !valid_symbols[RAW_TEXT] &&
+      (lexer->eof(lexer) || lexer->lookahead == '>' || lexer->lookahead == '/' ||
+       lexer->lookahead == '<' || lexer->lookahead == '=')) {
+    lexer->result_symbol = EMPTY_ATTRIBUTE_VALUE;
+    return true;
+  }
+
+  if (in_escapable_raw_text(scanner, valid_symbols)) {
+    return scan_escapable_raw_text(scanner, lexer, valid_symbols, false);
+  }
+
+  if (valid_symbols[REFERENCE_STRING_START] && !valid_symbols[INTERPOLATION_END] &&
+      in_interpolation(scanner) && !in_verbatim_interpolation(scanner) &&
+      (lexer->lookahead == '"' || lexer->lookahead == '\'' || lexer->lookahead == '&')) {
+    return scan_reference_string_start(scanner, lexer, valid_symbols);
+  }
+
+  if (valid_symbols[UNQUOTED_VALUE_START] && !valid_symbols[RAW_TEXT] &&
+      !is_unquoted_value_end(lexer->lookahead)) {
+    lexer->result_symbol = UNQUOTED_VALUE_START;
+    return true;
+  }
+
+  if (valid_symbols[UNQUOTED_VALUE_TEXT] && !valid_symbols[RAW_TEXT]) {
+    // Before the first part, Angular skips whitespace after the `=`, U+00A0 included
+    // (_consumeAttribute in packages/compiler/src/ml_parser/lexer.ts).
+    while (!valid_symbols[UNQUOTED_VALUE_END] && is_html_whitespace(lexer->lookahead)) {
+      skip(lexer);
+    }
+    return scan_attribute_value(scanner, lexer, IN_UNQUOTED_VALUE, UNQUOTED_VALUE_TEXT,
+                                (PendingText){0});
+  }
+
+  if (((lexer->lookahead == '"' && valid_symbols[DOUBLE_QUOTED_BINDING_START]) ||
+       (lexer->lookahead == '\'' && valid_symbols[SINGLE_QUOTED_BINDING_START])) &&
+      !valid_symbols[RAW_TEXT]) {
+    return scan_quoted_binding_start(lexer, valid_symbols);
+  }
+
+  // Text that starts with `<`, `@` or `&` comes through the switch.
+  if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT] && lexer->lookahead != '<' &&
+      lexer->lookahead != '@' && lexer->lookahead != '&' && lexer->lookahead != '\0' &&
+      lexer->lookahead != '{' && lexer->lookahead != '}') {
+    return scan_text_run(scanner, lexer, false, valid_symbols);
   }
 
   switch (lexer->lookahead) {
@@ -326,21 +1929,43 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
 
     if (lexer->lookahead == '!') {
       advance(lexer);
-      return scan_comment(lexer);
+      return scan_markup_declaration(lexer, valid_symbols);
+    }
+
+    if (lexer->lookahead == '?' && valid_symbols[PROCESSING_INSTRUCTION]) {
+      return scan_processing_instruction(lexer);
+    }
+
+    if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT] &&
+        !((lexer->lookahead | 0x20) >= 'a' && (lexer->lookahead | 0x20) <= 'z') &&
+        lexer->lookahead != '/' && lexer->lookahead != '?') {
+      return scan_text_run(scanner, lexer, lone_less_than(lexer), valid_symbols);
     }
 
     if (valid_symbols[IMPLICIT_END_TAG]) {
-      return scan_implicit_end_tag(scanner, lexer);
+      return scan_implicit_end_tag(scanner, lexer, closed_before_tag);
     }
     break;
 
   case '\0':
+    // Angular's lexer reads a NUL character as the end of the input and ignores what follows.
+    if (valid_symbols[AFTER_NUL] && !valid_symbols[RAW_TEXT] && !lexer->eof(lexer)) {
+      while (!lexer->eof(lexer)) {
+        advance(lexer);
+      }
+      lexer->mark_end(lexer);
+      lexer->result_symbol = AFTER_NUL;
+      return true;
+    }
     if (valid_symbols[IMPLICIT_END_TAG]) {
-      return scan_implicit_end_tag(scanner, lexer);
+      return scan_implicit_end_tag(scanner, lexer, closed_before_tag);
     }
     break;
 
   case '/':
+    if (valid_symbols[INTERPOLATION_COMMENT] && !valid_symbols[INTERPOLATION_START]) {
+      return scan_interpolation_close(scanner, lexer, pending, valid_symbols);
+    }
     if (valid_symbols[SELF_CLOSING_TAG_DELIMITER]) {
       return scan_self_closing_tag_delimiter(scanner, lexer);
     }
@@ -348,37 +1973,34 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
 
   case '{':
     if (valid_symbols[INTERPOLATION_START]) {
-      lexer->mark_end(lexer);
-      advance(lexer);
-
-      if (lexer->lookahead == '{') {
-        advance(lexer);
-        lexer->mark_end(lexer);
-        Tag tag = (Tag){INTERPOLATION, {0}};
-        array_push(&scanner->tags, tag);
-        lexer->result_symbol = INTERPOLATION_START;
-        return true;
-      }
+      return scan_text_interpolation_start(scanner, lexer, valid_symbols);
     }
     break;
 
   case '}':
     if (valid_symbols[INTERPOLATION_END]) {
-      lexer->mark_end(lexer);
-      advance(lexer);
-
-    if (lexer->lookahead == '}' &&
-        scanner->tags.size > 0 &&
-        array_back(&scanner->tags)->type == INTERPOLATION) {
-        advance(lexer);
-        lexer->mark_end(lexer);
-        // VEC_POP(scanner->tags);
-        pop_tag(scanner);
-        lexer->result_symbol = INTERPOLATION_END;
-        return true;
-      }
+      return scan_interpolation_close(scanner, lexer, pending, valid_symbols);
+    } else if (valid_symbols[IMPLICIT_END_TAG] && !valid_symbols[RAW_TEXT] && scanner->tags.size > 0) {
+      // Outside an interpolation, a `}` ends a block or an ICU case. Angular closes the elements
+      // still open in a block at its end (_consumeBlockClose and _popContainer in
+      // ml_parser/parser.ts), and builds a case's nodes apart, so its end closes them too
+      // (_parseExpansionCase).
+      pop_tag(scanner);
+      lexer->result_symbol = IMPLICIT_END_TAG;
+      return true;
     }
+    break;
 
+  case '&':
+    if (valid_symbols[INTERPOLATION_END]) {
+      return scan_interpolation_close(scanner, lexer, pending, valid_symbols);
+    }
+    if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT]) {
+      return scan_text_at_ampersand(scanner, lexer, valid_symbols);
+    }
+    if (valid_symbols[INTERPOLATION_START]) {
+      return scan_text_interpolation_start(scanner, lexer, valid_symbols);
+    }
     break;
 
   case '@':
@@ -386,15 +2008,25 @@ static bool scan(Scanner *scanner, TSLexer *lexer, const bool *valid_symbols) {
       advance(lexer);
       lexer->mark_end(lexer);
       lexer->result_symbol = CONTROL_FLOW_START;
-      return true;
+      if (block_follows(lexer)) {
+        return true;
+      }
+      if (valid_symbols[TEXT_RUN] && !valid_symbols[RAW_TEXT]) {
+        lexer->mark_end(lexer);
+        return scan_text_run(scanner, lexer, true, valid_symbols);
+      }
+      return false;
     }
     break;
 
+
   case '"':
+  case '\'':
     if (valid_symbols[EMPTY_QUOTED_STRING]) {
+      int32_t quote = lexer->lookahead;
       lexer->mark_end(lexer);
       advance(lexer);
-      if (lexer->lookahead == '"') {
+      if (lexer->lookahead == quote) {
         advance(lexer);
         lexer->mark_end(lexer);
         lexer->result_symbol = EMPTY_QUOTED_STRING;
