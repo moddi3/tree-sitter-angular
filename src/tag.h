@@ -145,6 +145,10 @@ typedef struct {
 typedef struct {
   TagType type;
   String custom_tag_name;
+  // Whether the element has no namespace, whatever its parent. Angular names an element against the
+  // element it starts in, so a `constructor` that closes a foreignObject keeps no namespace in the
+  // svg element it then sits in (_consumeStartTag and _getElementFullName in ml_parser/parser.ts).
+  bool no_namespace;
 } Tag;
 
 const TagMapEntry TAG_TYPES_BY_TAG_NAME[] = {
@@ -300,6 +304,7 @@ static inline Tag tag_new() {
   Tag tag;
   tag.type = END_;
   tag.custom_tag_name = (String) array_new();
+  tag.no_namespace = false;
   return tag;
 }
 
@@ -460,4 +465,21 @@ static bool tag_can_contain(Tag *self, const Tag *other) {
   default:
     return true;
   }
+}
+
+// Whether a tag is named `constructor`, in any case. Each closedByChildren table is a plain object
+// that Angular reads with `in` and the lowercased name, so it also holds the names it inherits from
+// Object.prototype. `constructor` and `__proto__` are the lowercase ones, and no tag name starts
+// with `_` (isClosedByChild in ml_parser/html_tags.ts).
+static bool tag_is_constructor(const Tag *tag) {
+  if (tag->type != CUSTOM || tag->custom_tag_name.size != 11) {
+    return false;
+  }
+  for (unsigned i = 0; i < 11; i++) {
+    char c = tag->custom_tag_name.contents[i];
+    if ((c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) != "constructor"[i]) {
+      return false;
+    }
+  }
+  return true;
 }
